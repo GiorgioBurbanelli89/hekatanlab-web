@@ -263,36 +263,38 @@ disp("Si todos los plots aparecen arriba, las graficas funcionan OK")` },
   // ═════════════════════════════════════════════════
 
   { name: 'FE01b — Cantilever Wall Q4 (con contorno)', category: 'FEM Elementos', mode: 'matlab', code: `% ═══════════════════════════════════════════
-% CANTILEVER WALL Q4 - Solver FEM completo + CONTORNO
+% CANTILEVER WALL Q4 - Solver FEM + DESPLAZAMIENTOS + ESFUERZOS
 %
-% Ejemplo: muro 5x3 m, espesor 0.2 m, empotrado en la base,
-% carga lateral de 100 kN repartida en el top.
+% Muro 5x3 m, espesor 0.2 m, empotrado en la base, carga lateral 100 kN
+% repartida en el top. Plane Stress, malla Q4 con 2x2 Gauss.
 %
-% Funciona IGUAL en MATLAB real y en HekatanLab Web.
-% Si lo copias a MATLAB, las graficas (surf con view 2) salen perfecto.
+% Genera 6 contornos: u_x, u_y, sigma_xx, sigma_yy, sigma_xy, sigma_vM
+% (paleta SAP2000, idéntica en MATLAB R2017+ y en HekatanLab Web).
+%
+% Compat MATLAB R2017a: todos los strings van con COMILLAS SIMPLES
+% para evitar warnings con shading, title, etc.
 % ═══════════════════════════════════════════
 
 % --- DATOS ---
-W = 5;            % ancho del muro
-H = 3;            % altura
-t = 0.2;          % espesor
-P = 100;          % carga lateral total (en el top)
-E = 25000;        % modulo elastico (MPa, pero usamos como escalar)
+W  = 5;           % ancho del muro [m]
+H  = 3;           % altura [m]
+t  = 0.2;         % espesor [m]
+P  = 100;         % carga lateral total en top [kN]
+E  = 25000;       % modulo elastico [MPa]
 nu = 0.2;
-nx = 4;           % elementos en x
-ny = 3;           % elementos en y
+nx = 6;           % elementos en x (mas finos = contornos mas suaves)
+ny = 4;           % elementos en y
 
-fprintf("Muro %.1fx%.1f m, t=%.2f, P=%.0f, malla %dx%d\\n", W, H, t, P, nx, ny)
+fprintf('Muro %.1fx%.1f m, t=%.2f, P=%.0f, malla %dx%d\\n', W, H, t, P, nx, ny)
 
 % --- MALLA ---
-n_dof = 2;                    % u, v por nodo
-ne = nx*ny;                   % elementos
-nj = (nx+1)*(ny+1);           % nodos
+n_dof   = 2;
+ne      = nx*ny;
+nj      = (nx+1)*(ny+1);
 n_total = n_dof*nj;
-dx = W/nx;
-dy = H/ny;
+dx      = W/nx;
+dy      = H/ny;
 
-% Coordenadas nodales
 nds = zeros(nj, 2);
 for j = 0:ny
   for i = 0:nx
@@ -302,11 +304,10 @@ for j = 0:ny
   end
 end
 
-% Conectividad (4 nodos por elemento, CCW)
 els = zeros(ne, 4);
 for j = 0:ny-1
   for i = 0:nx-1
-    e = j*nx + i + 1;
+    e  = j*nx + i + 1;
     bl = j*(nx+1) + i + 1;
     els(e, 1) = bl;
     els(e, 2) = bl + 1;
@@ -315,13 +316,13 @@ for j = 0:ny-1
   end
 end
 
-% --- MATRIZ CONSTITUTIVA ---
+% --- D plane stress ---
 D = (E/(1-nu^2)) * [1, nu, 0; nu, 1, 0; 0, 0, (1-nu)/2];
 
-% --- RIGIDEZ DE UN ELEMENTO Ke (8x8) ---
-J11 = dx/2; J22 = dy/2;
+% --- Ke 8x8 con 2x2 Gauss ---
+J11  = dx/2;  J22 = dy/2;
 detJ = J11*J22;
-g = 1/sqrt(3);
+g    = 1/sqrt(3);
 gpts = [-g,-g; g,-g; g,g; -g,g];
 
 Ke = zeros(8, 8);
@@ -329,8 +330,8 @@ for ig = 1:4
   xi = gpts(ig, 1); eta = gpts(ig, 2);
   dNxi  = [-(1-eta)/4,  (1-eta)/4, (1+eta)/4, -(1+eta)/4];
   dNeta = [-(1-xi)/4, -(1+xi)/4, (1+xi)/4, (1-xi)/4];
-  dNx = dNxi / J11;
-  dNy = dNeta / J22;
+  dNx   = dNxi / J11;
+  dNy   = dNeta / J22;
   B = zeros(3, 8);
   for i = 1:4
     B(1, 2*i-1) = dNx(i);
@@ -341,17 +342,30 @@ for ig = 1:4
   Ke = Ke + transpose(B) * D * B * t * detJ;
 end
 
-% --- ENSAMBLE GLOBAL ---
+% Funcion B en el centroide (xi=0, eta=0) para esfuerzos por elemento
+% La calculamos UNA vez fuera del loop (matriz isoparametrica regular)
+xi  = 0;  eta = 0;
+dNxi  = [-(1-eta)/4,  (1-eta)/4, (1+eta)/4, -(1+eta)/4];
+dNeta = [-(1-xi)/4,  -(1+xi)/4,  (1+xi)/4,  (1-xi)/4];
+dNx   = dNxi / J11;
+dNy   = dNeta / J22;
+B_c = zeros(3, 8);
+for i = 1:4
+  B_c(1, 2*i-1) = dNx(i);
+  B_c(2, 2*i)   = dNy(i);
+  B_c(3, 2*i-1) = dNy(i);
+  B_c(3, 2*i)   = dNx(i);
+end
+
+% --- Ensamble K global ---
 K = zeros(n_total, n_total);
 for e = 1:ne
-  % DOFs globales del elemento (8 DOFs)
   dofs = zeros(1, 8);
   for i = 1:4
-    n_id = els(e, i);
+    n_id        = els(e, i);
     dofs(2*i-1) = 2*n_id - 1;
     dofs(2*i)   = 2*n_id;
   end
-  % Sumar Ke en posiciones globales
   for i = 1:8
     for j = 1:8
       K(dofs(i), dofs(j)) = K(dofs(i), dofs(j)) + Ke(i, j);
@@ -359,15 +373,15 @@ for e = 1:ne
   end
 end
 
-% --- BCs: penalizacion en nodos de la base (y=0) ---
-kp = 1e10;
+% --- BCs (penalizacion empotramiento base y=0) ---
+kp = 1e8;
 for i = 1:(nx+1)
   j = 2*i - 1;
-  K(j, j) = K(j, j) + kp;
+  K(j, j)     = K(j, j)     + kp;
   K(j+1, j+1) = K(j+1, j+1) + kp;
 end
 
-% --- VECTOR DE CARGAS: P horizontal repartida en el top ---
+% --- Carga horizontal P repartida en top ---
 F = zeros(n_total, 1);
 p_n = P/(nx+1);
 for i = 1:(nx+1)
@@ -375,11 +389,11 @@ for i = 1:(nx+1)
   F(2*j_top - 1) = p_n;
 end
 
-% --- RESOLVER K*u = F ---
-disp("Resolviendo K*u = F ...")
-u_full = inv(K) * F;       % en MATLAB: u_full = K \\ F (mas rapido)
+% --- Resolver ---
+disp('Resolviendo K*u = F ...')
+u_full = inv(K) * F;       % MATLAB tip: u_full = K \\ F es mas rapido
 
-% --- EXTRAER DESPLAZAMIENTOS ---
+% --- Desplazamientos por nodo ---
 u_disp = zeros(nj, 1);
 v_disp = zeros(nj, 1);
 for i = 1:nj
@@ -387,90 +401,137 @@ for i = 1:nj
   v_disp(i) = u_full(2*i);
 end
 
-% Maximo en el top
 u_max = 0; u_node = 0;
 for i = 1:(nx+1)
   j_top = ny*(nx+1) + i;
   if abs(u_disp(j_top)) > abs(u_max)
-    u_max = u_disp(j_top);
+    u_max  = u_disp(j_top);
     u_node = j_top;
   end
 end
-fprintf("Desplazamiento horizontal max: u_max = %.4e en nodo %d\\n", u_max, u_node)
+fprintf('u_max = %.4e m en nodo %d\\n', u_max, u_node)
 
-% --- VISUALIZACION: contorno de u(x, y) ---
-% Reorganizar u_disp como grilla para surf/contour
-nx1 = nx + 1;
-ny1 = ny + 1;
-U_grid = zeros(ny1, nx1);
+% --- Esfuerzos en centroide de elemento, promediado a nodos ---
+% Para cada elemento: sigma = D * B_c * u_elem (centroide)
+% Reparto: cada nodo recibe el promedio de los elementos adyacentes.
+sxx_nd = zeros(nj, 1);
+syy_nd = zeros(nj, 1);
+sxy_nd = zeros(nj, 1);
+cnt_nd = zeros(nj, 1);
+
+for e = 1:ne
+  ue = zeros(8, 1);
+  for i = 1:4
+    n_id      = els(e, i);
+    ue(2*i-1) = u_disp(n_id);
+    ue(2*i)   = v_disp(n_id);
+  end
+  sigma = D * B_c * ue;
+  sxx_e = sigma(1);
+  syy_e = sigma(2);
+  sxy_e = sigma(3);
+  for i = 1:4
+    n_id         = els(e, i);
+    sxx_nd(n_id) = sxx_nd(n_id) + sxx_e;
+    syy_nd(n_id) = syy_nd(n_id) + syy_e;
+    sxy_nd(n_id) = sxy_nd(n_id) + sxy_e;
+    cnt_nd(n_id) = cnt_nd(n_id) + 1;
+  end
+end
+for i = 1:nj
+  if cnt_nd(i) > 0
+    sxx_nd(i) = sxx_nd(i) / cnt_nd(i);
+    syy_nd(i) = syy_nd(i) / cnt_nd(i);
+    sxy_nd(i) = sxy_nd(i) / cnt_nd(i);
+  end
+end
+
+% Von Mises 2D plane stress
+svm_nd = zeros(nj, 1);
+for i = 1:nj
+  svm_nd(i) = sqrt(sxx_nd(i)^2 - sxx_nd(i)*syy_nd(i) + syy_nd(i)^2 + 3*sxy_nd(i)^2);
+end
+
+fprintf('sigma_xx range: [%.3f, %.3f] MPa\\n', min(sxx_nd), max(sxx_nd))
+fprintf('sigma_vM  max : %.3f MPa\\n', max(svm_nd))
+
+% --- Grids para surf (orden filas=ny+1, cols=nx+1) ---
+nx1 = nx + 1;  ny1 = ny + 1;
+U_grid   = zeros(ny1, nx1);
+V_grid   = zeros(ny1, nx1);
+SXX_grid = zeros(ny1, nx1);
+SYY_grid = zeros(ny1, nx1);
+SXY_grid = zeros(ny1, nx1);
+SVM_grid = zeros(ny1, nx1);
 for j = 1:ny1
   for i = 1:nx1
     k = (j-1)*nx1 + i;
-    U_grid(j, i) = u_disp(k);
+    U_grid(j, i)   = u_disp(k);
+    V_grid(j, i)   = v_disp(k);
+    SXX_grid(j, i) = sxx_nd(k);
+    SYY_grid(j, i) = syy_nd(k);
+    SXY_grid(j, i) = sxy_nd(k);
+    SVM_grid(j, i) = svm_nd(k);
   end
 end
 
 xc = 0:dx:W;
 yc = 0:dy:H;
 
-% --- Paleta SAP2000 (14 stops, magenta(min) -> azul oscuro(max)) ---
-% MATLAB default es 'parula' (azul-amarillo). Para usar SAP2000 hay que
-% definir la paleta explicito y aplicarla con colormap(sap2k).
-% En HekatanLab ya se usa SAP2000 por defecto (colormap stub es no-op).
+% --- Paleta SAP2000 (14 stops, magenta -> azul oscuro) ---
 sap2k = [255,0,255; 255,0,180; 255,0,0; 255,80,0; 255,140,0; 255,190,0; 255,255,0; 180,255,0; 0,255,0; 0,255,180; 0,255,255; 0,180,255; 0,0,255; 0,0,180] / 255;
 
-% surf con view(2) + shading('interp') = contorno 2D estilo MATLAB
-% IMPORTANTE: 'figure' antes de cada plot crea VENTANA NUEVA en MATLAB,
-% sino el segundo plot SOBREESCRIBE al primero (y solo verias v(x,y)).
+% --- Helper inline: cada plot abre figure nueva, view(2), shading interp, sap2k, colorbar ---
+
 figure
 surf(xc, yc, U_grid)
-view(2)
-shading('interp')
-colormap(sap2k)
-colorbar
-title("Desplazamiento horizontal u(x,y)")
-xlabel("x [m]")
-ylabel("y [m]")
-axis('equal')
+view(2); shading('interp'); colormap(sap2k); colorbar
+title('u_x  [m]  -  Desplazamiento horizontal'); xlabel('x [m]'); ylabel('y [m]'); axis('equal')
 
-% --- VISUALIZACION 2: contorno de v(x, y) ---
-V_grid = zeros(ny1, nx1);
-for j = 1:ny1
-  for i = 1:nx1
-    k = (j-1)*nx1 + i;
-    V_grid(j, i) = v_disp(k);
-  end
-end
-
-figure        % <-- Figure 2 (nueva ventana en MATLAB)
+figure
 surf(xc, yc, V_grid)
-view(2)
-shading('interp')
-colormap(sap2k)
-colorbar
-title("Desplazamiento vertical v(x,y)")
-xlabel("x [m]")
-ylabel("y [m]")
-axis('equal')
+view(2); shading('interp'); colormap(sap2k); colorbar
+title('u_y  [m]  -  Desplazamiento vertical'); xlabel('x [m]'); ylabel('y [m]'); axis('equal')
 
-% --- VISUALIZACION 3 (solo HekatanLab): contorno FEM real sobre la malla ---
-% show_contour(nodes, elements, values, title) usa la paleta SAP2000
-% identica a Hekatan Struct. Muestra el contorno sobre la geometria
-% real del Q4 con la malla visible, no como una grilla rectangular.
-% En MATLAB no existe show_contour; el try/catch hace que falle silencioso.
+figure
+surf(xc, yc, SXX_grid)
+view(2); shading('interp'); colormap(sap2k); colorbar
+title('\\sigma_{xx}  [MPa]'); xlabel('x [m]'); ylabel('y [m]'); axis('equal')
+
+figure
+surf(xc, yc, SYY_grid)
+view(2); shading('interp'); colormap(sap2k); colorbar
+title('\\sigma_{yy}  [MPa]'); xlabel('x [m]'); ylabel('y [m]'); axis('equal')
+
+figure
+surf(xc, yc, SXY_grid)
+view(2); shading('interp'); colormap(sap2k); colorbar
+title('\\tau_{xy}  [MPa]'); xlabel('x [m]'); ylabel('y [m]'); axis('equal')
+
+figure
+surf(xc, yc, SVM_grid)
+view(2); shading('interp'); colormap(sap2k); colorbar
+title('\\sigma_{vM}  [MPa]  -  Von Mises'); xlabel('x [m]'); ylabel('y [m]'); axis('equal')
+
+% --- Solo HekatanLab: contorno FEM sobre la malla real ---
+% try/catch hace que en MATLAB simplemente se ignore (no existe show_contour).
 try
-  show_contour(nds, els, u_disp, "u(x,y) — SAP2000 colormap (Hekatan Struct style)")
-  show_contour(nds, els, v_disp, "v(x,y) — SAP2000 colormap (Hekatan Struct style)")
+  show_contour(nds, els, u_disp,  'u_x  [m]')
+  show_contour(nds, els, v_disp,  'u_y  [m]')
+  show_contour(nds, els, sxx_nd, '\\sigma_{xx}  [MPa]')
+  show_contour(nds, els, syy_nd, '\\sigma_{yy}  [MPa]')
+  show_contour(nds, els, sxy_nd, '\\tau_{xy}  [MPa]')
+  show_contour(nds, els, svm_nd, '\\sigma_{vM}  [MPa]')
 catch
-  % show_contour solo existe en HekatanLab — ignorar en MATLAB
+  % show_contour solo existe en HekatanLab
 end
 
-% --- VALIDACION vs viga Euler-Bernoulli ---
-I_w = t*W^3 / 12;
+% --- Validacion vs viga Euler-Bernoulli ---
+I_w        = t*W^3 / 12;
 delta_beam = P*H^3 / (3*E*I_w);
-ratio = abs(u_max) / delta_beam;
-fprintf("\\nDeflexion teorica viga: %.4e\\n", delta_beam)
-fprintf("Ratio FEM/Viga: %.3f (>1 esperado, FEM captura corte)\\n", ratio)` },
+ratio      = abs(u_max) / delta_beam;
+fprintf('\\nDeflexion teorica viga: %.4e m\\n', delta_beam)
+fprintf('Ratio FEM/Viga: %.3f (>1 por corte, esperado en muro stocky)\\n', ratio)` },
 
   { name: 'FE01 — Membrana Q4 (plane stress)', category: 'FEM Elementos', mode: 'matlab', code: `% ═══════════════════════════════════════════
 % MEMBRANA Q4 — Plane Stress
@@ -633,33 +694,52 @@ title("Heatmap Ke - Placa delgada Kirchhoff (12x12)")
 
 % ═══════════════════════════════════════════════════════════════════
 % DEMO: Placa simply-supported con carga uniforme
-% Malla 3x3 elementos, deflexion w(x,y) con paleta SAP2000
+%
+% USAMOS Mindlin-Reissner con INTEGRACION SELECTIVA (2x2 bending + 1x1 shear).
+% Por que: el "Bb puro Kirchhoff" del Ke de arriba NO acopla w con theta,
+% lo que deja K singular (rotaciones libres, w sin rigidez propia). Mindlin
+% con integracion reducida es el approach estandar de SAP2000/ETABS y
+% colapsa a Kirchhoff cuando t/L -> 0 (sin shear locking).
 % ═══════════════════════════════════════════════════════════════════
-nx_m = 3; ny_m = 3;
-W_m = 0.5; H_m = 0.5;        % placa cuadrada
-q = 1000;                      % presion uniforme (N/m^2)
-dx_m = W_m/nx_m; dy_m = H_m/ny_m;
-nj_m = (nx_m+1)*(ny_m+1);
+nx_m  = 4;  ny_m = 4;
+W_m   = 1.0;  H_m = 1.0;       % placa cuadrada 1x1
+t_m   = 0.05;                   % delgada (t/a = 0.05)
+E_m   = 30000;
+nu_m  = 0.2;
+q     = 1.0;                    % presion uniforme
+kapa  = 5/6;
+
+dx_m  = W_m/nx_m;
+dy_m  = H_m/ny_m;
+nj_m  = (nx_m+1)*(ny_m+1);
 n_dof = 3;
 n_tot = n_dof*nj_m;
 
+% Db, G, Ds para Mindlin
+Dc_m  = E_m*t_m^3 / (12*(1 - nu_m^2));
+Db_m  = Dc_m * [1, nu_m, 0; nu_m, 1, 0; 0, 0, (1-nu_m)/2];
+G_m   = E_m / (2*(1+nu_m));
+Ds_m  = kapa * G_m * t_m * [1, 0; 0, 1];
+
+fprintf('Placa SS Mindlin (thin-style): %.2fx%.2f, t=%.3f, q=%.1f\\n', W_m, H_m, t_m, q)
+
 % --- Coordenadas ---
 nds_m = zeros(nj_m, 2);
-for j = 0:ny_m
-  for i = 0:nx_m
-    k = j*(nx_m+1) + i + 1;
-    nds_m(k,1) = i*dx_m;
-    nds_m(k,2) = j*dy_m;
+for jj = 0:ny_m
+  for ii = 0:nx_m
+    k = jj*(nx_m+1) + ii + 1;
+    nds_m(k,1) = ii*dx_m;
+    nds_m(k,2) = jj*dy_m;
   end
 end
 
 % --- Conectividad ---
-ne_m = nx_m*ny_m;
+ne_m  = nx_m*ny_m;
 els_m = zeros(ne_m, 4);
-for j = 0:ny_m-1
-  for i = 0:nx_m-1
-    e = j*nx_m + i + 1;
-    bl = j*(nx_m+1) + i + 1;
+for jj = 0:ny_m-1
+  for ii = 0:nx_m-1
+    e  = jj*nx_m + ii + 1;
+    bl = jj*(nx_m+1) + ii + 1;
     els_m(e,1) = bl;
     els_m(e,2) = bl + 1;
     els_m(e,3) = bl + (nx_m+1) + 1;
@@ -667,25 +747,47 @@ for j = 0:ny_m-1
   end
 end
 
-% --- Rebuild Ke con tamano del elemento de la malla ---
-J11_m = dx_m/2; J22_m = dy_m/2;
+% --- Ke Mindlin con integracion selectiva ---
+J11_m  = dx_m/2;  J22_m = dy_m/2;
 detJ_m = J11_m*J22_m;
+g      = 1/sqrt(3);
+gp2    = [-g,-g; g,-g; g,g; -g,g];
+
 Ke_m = zeros(12, 12);
+
+% (a) Bending: 2x2 Gauss
 for ig = 1:4
-  xi = gpts(ig,1); eta = gpts(ig,2);
+  xi  = gp2(ig,1);  eta = gp2(ig,2);
   dNxi  = [-(1-eta)/4,  (1-eta)/4, (1+eta)/4, -(1+eta)/4];
-  dNeta = [-(1-xi)/4, -(1+xi)/4, (1+xi)/4, (1-xi)/4];
+  dNeta = [-(1-xi)/4,  -(1+xi)/4,  (1+xi)/4,  (1-xi)/4];
   dNx_m = dNxi / J11_m;
   dNy_m = dNeta / J22_m;
   Bb_m = zeros(3, 12);
   for i = 1:4
-    Bb_m(1, 3*i)   = dNx_m(i);
-    Bb_m(2, 3*i-1) = -dNy_m(i);
+    Bb_m(1, 3*i)   =  dNx_m(i);   % kx = d(thy)/dx
+    Bb_m(2, 3*i-1) = -dNy_m(i);   % ky = -d(thx)/dy
     Bb_m(3, 3*i-1) = -dNx_m(i);
-    Bb_m(3, 3*i)   = dNy_m(i);
+    Bb_m(3, 3*i)   =  dNy_m(i);
   end
-  Ke_m = Ke_m + transpose(Bb_m) * Db * Bb_m * detJ_m;
+  Ke_m = Ke_m + transpose(Bb_m) * Db_m * Bb_m * detJ_m;
 end
+
+% (b) Shear: 1x1 Gauss (reducida) — acopla w con theta y evita locking
+xi = 0;  eta = 0;
+dNxi  = [-(1-eta)/4,  (1-eta)/4, (1+eta)/4, -(1+eta)/4];
+dNeta = [-(1-xi)/4,  -(1+xi)/4,  (1+xi)/4,  (1-xi)/4];
+N_s   = [(1-xi)*(1-eta)/4, (1+xi)*(1-eta)/4, (1+xi)*(1+eta)/4, (1-xi)*(1+eta)/4];
+dNx_s = dNxi / J11_m;
+dNy_s = dNeta / J22_m;
+Bs_m  = zeros(2, 12);
+for i = 1:4
+  Bs_m(1, 3*i-2) =  dNx_s(i);    % dw/dx
+  Bs_m(1, 3*i)   = -N_s(i);      % -theta_y
+  Bs_m(2, 3*i-2) =  dNy_s(i);    % dw/dy
+  Bs_m(2, 3*i-1) =  N_s(i);      % +theta_x
+end
+% peso 1x1: 4 * detJ
+Ke_m = Ke_m + transpose(Bs_m) * Ds_m * Bs_m * 4 * detJ_m;
 
 % --- Ensamble global ---
 K_g = zeros(n_tot, n_tot);
@@ -704,21 +806,25 @@ for e = 1:ne_m
   end
 end
 
-% --- BCs: simply supported en los 4 bordes (w=0) ---
-kp = 1e10;
+% --- BCs: simply supported (w=0 en bordes) ---
+% SOLO w=0 — la condicion SS deja libres ambas rotaciones (M_nn=0 = M tang).
+kp = 1e8;
 for k = 1:nj_m
-  x = nds_m(k,1); y = nds_m(k,2);
-  if abs(x) < 1e-9 || abs(x - W_m) < 1e-9 || abs(y) < 1e-9 || abs(y - H_m) < 1e-9
-    j = 3*k - 2;        % w DOF
-    K_g(j,j) = K_g(j,j) + kp;
+  xk = nds_m(k,1);  yk = nds_m(k,2);
+  on_bd = abs(xk) < 1e-9 || abs(xk - W_m) < 1e-9 || abs(yk) < 1e-9 || abs(yk - H_m) < 1e-9;
+  if on_bd
+    K_g(3*k-2, 3*k-2) = K_g(3*k-2, 3*k-2) + kp;   % w = 0
   end
 end
 
-% --- Carga: presion uniforme -> nodal q*Area/4 ---
+% --- Carga: presion uniforme q*Area/4 a cada nodo del elemento ---
 F_g = zeros(n_tot, 1);
-load_per_node = q*dx_m*dy_m;
-for k = 1:nj_m
-  F_g(3*k - 2) = F_g(3*k - 2) + load_per_node;  % suma de areas adyacentes (corner=1, edge=2, interior=4 x area/4)
+load_per_node = q * dx_m * dy_m / 4;
+for e = 1:ne_m
+  for i = 1:4
+    n_id = els_m(e, i);
+    F_g(3*n_id - 2) = F_g(3*n_id - 2) + load_per_node;
+  end
 end
 
 % --- Solve ---
@@ -730,11 +836,41 @@ for k = 1:nj_m
   w_disp(k) = u_full(3*k - 2);
 end
 
-fprintf("Deflexion max placa Kirchhoff: %.4e m\\n", max(abs(w_disp)))
+w_max = max(abs(w_disp));
+fprintf('w_max placa SS = %.6e\\n', w_max)
 
-% --- Mostrar contorno w(x, y) con SAP2000 ---
+% --- Comparacion con solucion analitica Navier (placa SS cuadrada) ---
+% w_max = alpha * q * a^4 / D  con alpha = 0.00406 (Timoshenko, a/b=1)
+D_ref       = E_m * t_m^3 / (12*(1-nu_m^2));
+w_navier    = 0.00406 * q * W_m^4 / D_ref;
+alpha_FEM   = w_max * D_ref / (q * W_m^4);
+err_pct     = (w_max / w_navier - 1) * 100;
+fprintf('w_Navier (alpha=0.00406): %.6e\\n', w_navier)
+fprintf('alpha_FEM = %.5f (vs 0.00406)\\n', alpha_FEM)
+fprintf('Error: %+.2f%%\\n', err_pct)
+
+% --- Grid para surf (paleta SAP2000) ---
+nx1 = nx_m + 1;  ny1 = ny_m + 1;
+W_grid = zeros(ny1, nx1);
+for jj = 1:ny1
+  for ii = 1:nx1
+    k = (jj-1)*nx1 + ii;
+    W_grid(jj, ii) = w_disp(k);
+  end
+end
+xc = 0:dx_m:W_m;
+yc = 0:dy_m:H_m;
+sap2k = [255,0,255; 255,0,180; 255,0,0; 255,80,0; 255,140,0; 255,190,0; 255,255,0; 180,255,0; 0,255,0; 0,255,180; 0,255,255; 0,180,255; 0,0,255; 0,0,180] / 255;
+
+figure
+surf(xc, yc, W_grid)
+view(2); shading('interp'); colormap(sap2k); colorbar
+title('w(x,y)  [m]  -  Placa SS Kirchhoff/Mindlin')
+xlabel('x [m]'); ylabel('y [m]'); axis('equal')
+
+% --- Solo HekatanLab: contorno FEM sobre la malla ---
 try
-  show_contour(nds_m, els_m, w_disp, "w(x,y) — Placa delgada (Kirchhoff)")
+  show_contour(nds_m, els_m, w_disp, 'w(x,y)  -  Placa SS')
 catch
 end` },
 
@@ -830,33 +966,48 @@ surf(idx, idx, K)
 title("Heatmap Ke - Placa gruesa Mindlin (12x12)")
 
 % ═══════════════════════════════════════════════════════════════════
-% DEMO: Placa Mindlin simply-supported con carga uniforme
-% Selective integration (2x2 bending + 1x1 shear) en cada elemento
-% Malla 3x3, contorno w(x,y) con paleta SAP2000
+% DEMO: Placa Mindlin SS gruesa (t/a = 0.25) con carga uniforme
+% Misma formulacion que FE02 pero t mas grueso para activar corte.
+% Comparable contra Reissner-Timoshenko (incluye shear deformation).
 % ═══════════════════════════════════════════════════════════════════
-nx_m = 3; ny_m = 3;
-W_m = 1.0; H_m = 1.0;
-q = 1000;
-dx_m = W_m/nx_m; dy_m = H_m/ny_m;
-nj_m = (nx_m+1)*(ny_m+1);
+nx_m  = 4;  ny_m = 4;
+W_m   = 1.0;  H_m = 1.0;
+t_m   = 0.25;             % placa GRUESA: t/a = 0.25
+E_m   = 30000;
+nu_m  = 0.2;
+q     = 1.0;
+kapa  = 5/6;
+
+dx_m  = W_m/nx_m;
+dy_m  = H_m/ny_m;
+nj_m  = (nx_m+1)*(ny_m+1);
 n_dof = 3;
 n_tot = n_dof*nj_m;
 
-% Coords + conectividad
+Dc_m  = E_m*t_m^3 / (12*(1 - nu_m^2));
+Db_m  = Dc_m * [1, nu_m, 0; nu_m, 1, 0; 0, 0, (1-nu_m)/2];
+G_m   = E_m / (2*(1+nu_m));
+Ds_m  = kapa * G_m * t_m * [1, 0; 0, 1];
+
+fprintf('Placa SS Mindlin GRUESA: %.2fx%.2f, t=%.3f (t/a=%.2f)\\n', W_m, H_m, t_m, t_m/W_m)
+
+% Coords
 nds_m = zeros(nj_m, 2);
-for j = 0:ny_m
-  for i = 0:nx_m
-    k = j*(nx_m+1) + i + 1;
-    nds_m(k,1) = i*dx_m;
-    nds_m(k,2) = j*dy_m;
+for jj = 0:ny_m
+  for ii = 0:nx_m
+    k = jj*(nx_m+1) + ii + 1;
+    nds_m(k,1) = ii*dx_m;
+    nds_m(k,2) = jj*dy_m;
   end
 end
-ne_m = nx_m*ny_m;
+
+% Conectividad
+ne_m  = nx_m*ny_m;
 els_m = zeros(ne_m, 4);
-for j = 0:ny_m-1
-  for i = 0:nx_m-1
-    e = j*nx_m + i + 1;
-    bl = j*(nx_m+1) + i + 1;
+for jj = 0:ny_m-1
+  for ii = 0:nx_m-1
+    e  = jj*nx_m + ii + 1;
+    bl = jj*(nx_m+1) + ii + 1;
     els_m(e,1) = bl;
     els_m(e,2) = bl + 1;
     els_m(e,3) = bl + (nx_m+1) + 1;
@@ -864,41 +1015,42 @@ for j = 0:ny_m-1
   end
 end
 
-% Rebuild Ke con selective integration (bending 2x2 + shear 1x1)
-J11_m = dx_m/2; J22_m = dy_m/2;
+% Ke selective integration
+J11_m  = dx_m/2;  J22_m = dy_m/2;
 detJ_m = J11_m*J22_m;
+gp2    = [-g,-g; g,-g; g,g; -g,g];
 Ke_m = zeros(12, 12);
 % Bending 2x2
 for ig = 1:4
-  xi=gpts(ig,1); eta=gpts(ig,2);
+  xi=gp2(ig,1); eta=gp2(ig,2);
   dNxi=[-(1-eta)/4, (1-eta)/4, (1+eta)/4, -(1+eta)/4];
   dNeta=[-(1-xi)/4, -(1+xi)/4, (1+xi)/4, (1-xi)/4];
   dNxm = dNxi / J11_m; dNym = dNeta / J22_m;
-  Bb = zeros(3, 12);
+  Bb_e = zeros(3, 12);
   for i = 1:4
-    Bb(1, 3*i) = dNxm(i);
-    Bb(2, 3*i-1) = -dNym(i);
-    Bb(3, 3*i-1) = -dNxm(i);
-    Bb(3, 3*i) = dNym(i);
+    Bb_e(1, 3*i)   =  dNxm(i);
+    Bb_e(2, 3*i-1) = -dNym(i);
+    Bb_e(3, 3*i-1) = -dNxm(i);
+    Bb_e(3, 3*i)   =  dNym(i);
   end
-  Ke_m = Ke_m + transpose(Bb) * Db * Bb * detJ_m;
+  Ke_m = Ke_m + transpose(Bb_e) * Db_m * Bb_e * detJ_m;
 end
-% Shear 1x1 (centro, peso 4)
+% Shear 1x1
 xi=0; eta=0;
 dNxi=[-(1-eta)/4, (1-eta)/4, (1+eta)/4, -(1+eta)/4];
 dNeta=[-(1-xi)/4, -(1+xi)/4, (1+xi)/4, (1-xi)/4];
-N = [(1-xi)*(1-eta)/4, (1+xi)*(1-eta)/4, (1+xi)*(1+eta)/4, (1-xi)*(1+eta)/4];
+N_s = [(1-xi)*(1-eta)/4, (1+xi)*(1-eta)/4, (1+xi)*(1+eta)/4, (1-xi)*(1+eta)/4];
 dNxm = dNxi / J11_m; dNym = dNeta / J22_m;
-Bs = zeros(2, 12);
+Bs_e = zeros(2, 12);
 for i = 1:4
-  Bs(1, 3*i-2) = dNxm(i);
-  Bs(1, 3*i)   = -N(i);
-  Bs(2, 3*i-2) = dNym(i);
-  Bs(2, 3*i-1) = N(i);
+  Bs_e(1, 3*i-2) =  dNxm(i);
+  Bs_e(1, 3*i)   = -N_s(i);
+  Bs_e(2, 3*i-2) =  dNym(i);
+  Bs_e(2, 3*i-1) =  N_s(i);
 end
-Ke_m = Ke_m + transpose(Bs) * Ds * Bs * detJ_m * 4;
+Ke_m = Ke_m + transpose(Bs_e) * Ds_m * Bs_e * 4 * detJ_m;
 
-% Ensamble + BCs simply-supported + carga uniforme
+% Ensamble
 K_g = zeros(n_tot, n_tot);
 for e = 1:ne_m
   dofs = zeros(1, 12);
@@ -912,27 +1064,72 @@ for e = 1:ne_m
     end
   end
 end
-kp = 1e10;
+
+% BC: SS w=0 en bordes
+kp = 1e8;
 for k = 1:nj_m
-  x = nds_m(k,1); y = nds_m(k,2);
-  if abs(x)<1e-9 || abs(x-W_m)<1e-9 || abs(y)<1e-9 || abs(y-H_m)<1e-9
+  xk = nds_m(k,1); yk = nds_m(k,2);
+  on_bd = abs(xk)<1e-9 || abs(xk-W_m)<1e-9 || abs(yk)<1e-9 || abs(yk-H_m)<1e-9;
+  if on_bd
     K_g(3*k-2, 3*k-2) = K_g(3*k-2, 3*k-2) + kp;
   end
 end
+
+% Cargas: q*Area/4 por nodo
 F_g = zeros(n_tot, 1);
-load_per_node = q*dx_m*dy_m;
-for k = 1:nj_m
-  F_g(3*k - 2) = F_g(3*k - 2) + load_per_node;
+load_per_node = q * dx_m * dy_m / 4;
+for e = 1:ne_m
+  for i = 1:4
+    n_id = els_m(e, i);
+    F_g(3*n_id - 2) = F_g(3*n_id - 2) + load_per_node;
+  end
 end
+
 u_full = inv(K_g) * F_g;
 w_disp = zeros(nj_m, 1);
 for k = 1:nj_m
   w_disp(k) = u_full(3*k - 2);
 end
-fprintf("Deflexion max placa Mindlin: %.4e m\\n", max(abs(w_disp)))
+w_max = max(abs(w_disp));
+fprintf('w_max placa Mindlin gruesa = %.6e\\n', w_max)
+
+% --- Comparacion Reissner (Navier + correccion por corte) ---
+% Para placa SS gruesa: w_max = alpha_b * q*a^4/D + alpha_s * q*a^2 / (kappa*G*t)
+% alpha_b = 0.00406 (bending Navier)
+% alpha_s = 1/(8) * (W_m/a)^2 segun aproximacion Reissner para SS cuadrada
+% Mas exacto via Mindlin: contribucion shear approx 0.0737*q*a^2/(kappa*G*t)
+D_ref     = E_m * t_m^3 / (12*(1-nu_m^2));
+w_bend    = 0.00406 * q * W_m^4 / D_ref;
+w_shear   = 0.0737 * q * W_m^2 / (kapa * G_m * t_m);
+w_reiss   = w_bend + w_shear;
+alpha_FEM = w_max * D_ref / (q * W_m^4);
+fprintf('w_bend (Navier)       = %.6e\\n', w_bend)
+fprintf('w_shear (Reissner)    = %.6e\\n', w_shear)
+fprintf('w_total Reissner      = %.6e\\n', w_reiss)
+fprintf('alpha_FEM (effective) = %.5f\\n', alpha_FEM)
+fprintf('Error vs Reissner: %+.2f%%\\n', (w_max/w_reiss - 1)*100)
+
+% Grid surf SAP2000
+nx1 = nx_m + 1;  ny1 = ny_m + 1;
+W_grid = zeros(ny1, nx1);
+for jj = 1:ny1
+  for ii = 1:nx1
+    k = (jj-1)*nx1 + ii;
+    W_grid(jj, ii) = w_disp(k);
+  end
+end
+xc = 0:dx_m:W_m;
+yc = 0:dy_m:H_m;
+sap2k = [255,0,255; 255,0,180; 255,0,0; 255,80,0; 255,140,0; 255,190,0; 255,255,0; 180,255,0; 0,255,0; 0,255,180; 0,255,255; 0,180,255; 0,0,255; 0,0,180] / 255;
+
+figure
+surf(xc, yc, W_grid)
+view(2); shading('interp'); colormap(sap2k); colorbar
+title('w(x,y)  [m]  -  Placa SS Mindlin GRUESA')
+xlabel('x [m]'); ylabel('y [m]'); axis('equal')
 
 try
-  show_contour(nds_m, els_m, w_disp, "w(x,y) — Placa gruesa (Mindlin)")
+  show_contour(nds_m, els_m, w_disp, 'w(x,y)  -  Placa Mindlin gruesa')
 catch
 end` },
 
@@ -1087,55 +1284,84 @@ surf(idx, idx, K)
 title("Heatmap Ke - Shell Thin (20x20, membrana + Kirchhoff)")
 
 % ═══════════════════════════════════════════════════════════════════
-% DEMO: Cantilever shell con carga lateral
-% Combina membrana + Kirchhoff, contorno de desplazamiento total
+% DEMO: Cantilever shell horizontal (en plano XY) con carga lateral
+% Combina membrana 8 DOF + Mindlin bending+shear (selective int.)
+% IMPORTANTE: la version anterior usaba Kirchhoff puro y dejaba w
+% sin acoplar -> K singular. Mindlin selectivo acopla w con thetas.
 % ═══════════════════════════════════════════════════════════════════
-nx_m = 3; ny_m = 3;
-W_m = 0.5; H_m = 0.5;
-P_m = 100;
-dx_m = W_m/nx_m; dy_m = H_m/ny_m;
-nj_m = (nx_m+1)*(ny_m+1);
-n_dof = 5;     % u, v, w, thx, thy
+nx_m  = 4; ny_m = 4;
+W_m   = 1.0; H_m = 1.0;
+P_m   = 1.0;                % carga lateral total (en u)
+kapa_s = 5/6;
+G_sh   = E / (2*(1+nu));
+Ds_sh  = kapa_s * G_sh * t * [1, 0; 0, 1];
+
+dx_m  = W_m/nx_m; dy_m = H_m/ny_m;
+nj_m  = (nx_m+1)*(ny_m+1);
+n_dof = 5;
 n_tot = n_dof*nj_m;
 
 nds_m = zeros(nj_m, 2);
-for j = 0:ny_m
-  for i = 0:nx_m
-    k = j*(nx_m+1) + i + 1;
-    nds_m(k,1) = i*dx_m;
-    nds_m(k,2) = j*dy_m;
+for jj = 0:ny_m
+  for ii = 0:nx_m
+    k = jj*(nx_m+1) + ii + 1;
+    nds_m(k,1) = ii*dx_m;
+    nds_m(k,2) = jj*dy_m;
   end
 end
-ne_m = nx_m*ny_m;
+ne_m  = nx_m*ny_m;
 els_m = zeros(ne_m, 4);
-for j = 0:ny_m-1
-  for i = 0:nx_m-1
-    e = j*nx_m + i + 1;
-    bl = j*(nx_m+1) + i + 1;
+for jj = 0:ny_m-1
+  for ii = 0:nx_m-1
+    e  = jj*nx_m + ii + 1;
+    bl = jj*(nx_m+1) + ii + 1;
     els_m(e,1)=bl; els_m(e,2)=bl+1; els_m(e,3)=bl+(nx_m+1)+1; els_m(e,4)=bl+(nx_m+1);
   end
 end
 
-% Rebuild Ke shell thin con el tamano de elemento de la malla
+% Ke shell con selective integration
 J11_m = dx_m/2; J22_m = dy_m/2;
 detJ_m = J11_m*J22_m;
+gp2 = [-g,-g; g,-g; g,g; -g,g];
 Ke_m = zeros(20, 20);
+
+% Bending + Membrana: 2x2 Gauss
 for ig = 1:4
-  xi=gpts(ig,1); eta=gpts(ig,2);
+  xi=gp2(ig,1); eta=gp2(ig,2);
   dNxi=[-(1-eta)/4, (1-eta)/4, (1+eta)/4, -(1+eta)/4];
   dNeta=[-(1-xi)/4, -(1+xi)/4, (1+xi)/4, (1-xi)/4];
   dNxm = dNxi/J11_m; dNym = dNeta/J22_m;
-  B = zeros(6, 20);
+  B_mb = zeros(6, 20);
   for i = 1:4
-    B(1, 5*i-4)=dNxm(i); B(2, 5*i-3)=dNym(i);
-    B(3, 5*i-4)=dNym(i); B(3, 5*i-3)=dNxm(i);
-    B(4, 5*i)=dNxm(i); B(5, 5*i-1)=-dNym(i);
-    B(6, 5*i-1)=-dNxm(i); B(6, 5*i)=dNym(i);
+    % Membrana sobre (u,v)
+    B_mb(1, 5*i-4)=dNxm(i);
+    B_mb(2, 5*i-3)=dNym(i);
+    B_mb(3, 5*i-4)=dNym(i); B_mb(3, 5*i-3)=dNxm(i);
+    % Bending sobre (thx, thy)
+    B_mb(4, 5*i)   =  dNxm(i);
+    B_mb(5, 5*i-1) = -dNym(i);
+    B_mb(6, 5*i-1) = -dNxm(i);
+    B_mb(6, 5*i)   =  dNym(i);
   end
   D6 = zeros(6, 6);
   D6(1:3,1:3) = Dm*t; D6(4:6,4:6) = Db;
-  Ke_m = Ke_m + transpose(B) * D6 * B * detJ_m;
+  Ke_m = Ke_m + transpose(B_mb) * D6 * B_mb * detJ_m;
 end
+
+% Shear: 1x1 Gauss reducida (acopla w con thx, thy -> NO mas singular)
+xi=0; eta=0;
+dNxi=[-(1-eta)/4, (1-eta)/4, (1+eta)/4, -(1+eta)/4];
+dNeta=[-(1-xi)/4, -(1+xi)/4, (1+xi)/4, (1-xi)/4];
+N_s = [(1-xi)*(1-eta)/4, (1+xi)*(1-eta)/4, (1+xi)*(1+eta)/4, (1-xi)*(1+eta)/4];
+dNxm = dNxi/J11_m; dNym = dNeta/J22_m;
+Bs_sh = zeros(2, 20);
+for i = 1:4
+  Bs_sh(1, 5*i-2) =  dNxm(i);
+  Bs_sh(1, 5*i)   = -N_s(i);
+  Bs_sh(2, 5*i-2) =  dNym(i);
+  Bs_sh(2, 5*i-1) =  N_s(i);
+end
+Ke_m = Ke_m + transpose(Bs_sh) * Ds_sh * Bs_sh * 4 * detJ_m;
 
 % Ensamble
 K_g = zeros(n_tot, n_tot);
@@ -1143,8 +1369,8 @@ for e = 1:ne_m
   dofs = zeros(1, 20);
   for i = 1:4
     n_id = els_m(e, i);
-    for k = 1:5
-      dofs(5*(i-1)+k) = 5*(n_id-1) + k;
+    for kk = 1:5
+      dofs(5*(i-1)+kk) = 5*(n_id-1) + kk;
     end
   end
   for i = 1:20
@@ -1154,8 +1380,8 @@ for e = 1:ne_m
   end
 end
 
-% BCs: empotrado en x=0
-kp = 1e10;
+% BC: empotrado en x=0 (los 5 DOFs)
+kp = 1e8;
 for k = 1:nj_m
   if abs(nds_m(k,1)) < 1e-9
     for d = 1:5
@@ -1164,7 +1390,7 @@ for k = 1:nj_m
   end
 end
 
-% Carga lateral P en borde x=W_m, en direccion u
+% Carga lateral P en borde x=W_m, direccion u
 F_g = zeros(n_tot, 1);
 P_per = P_m/(ny_m+1);
 for k = 1:nj_m
@@ -1176,13 +1402,23 @@ end
 u_full = inv(K_g) * F_g;
 u_disp = zeros(nj_m, 1);
 for k = 1:nj_m
-  u_disp(k) = u_full(5*(k-1) + 1);    % desplazamiento u
+  u_disp(k) = u_full(5*(k-1) + 1);
 end
 
-fprintf("Desplazamiento horizontal max shell thin: %.4e\\n", max(abs(u_disp)))
+u_max_sh = max(abs(u_disp));
+fprintf('Shell thin cantilever u_max = %.6e\\n', u_max_sh)
+
+% Comparacion membrana pura (placa en plano, sin bending)
+% u_max viga = P*L^3/(3*E*I), pero como es shell en plano, la membrana
+% domina y u_max es simplemente P*L/(E*Area) si fuera barra axial.
+% Aqui la geometria es plana cargada lateralmente en plano -> es muro
+% (cantilever wall delgado). Comparacion sirve solo como sanity check.
+delta_mem = P_m * W_m / (E * H_m * t);
+fprintf('Estimacion membrana pura  = %.6e\\n', delta_mem)
+fprintf('Ratio FEM/Membrana axial  = %.3f\\n', u_max_sh / delta_mem)
 
 try
-  show_contour(nds_m, els_m, u_disp, "u(x,y) — Shell Thin cantilever")
+  show_contour(nds_m, els_m, u_disp, 'u(x,y)  -  Shell Thin cantilever')
 catch
 end` },
 

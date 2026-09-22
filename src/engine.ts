@@ -2474,8 +2474,12 @@ export function createEngine() {
 
       // MATLAB compat — IMPORTANT: estas transformaciones NO deben tocar el contenido
       // dentro de strings literales, o romperían escapes como `\n`, `\t` en fprintf.
-      // Convertir 'foo' a "foo" primero (single→double quote)
-      expr = expr.replace(/'([^']*?)'/g, '"$1"');
+      // Convertir 'foo' a "foo" — PERO en MATLAB las comillas simples NO procesan
+      // escape sequences, así que `\sigma` es literal. math.js (double quote) sí
+      // las procesa → escapamos los `\` para preservar el contenido literal.
+      expr = expr.replace(/'([^']*?)'/g, (_m, inner) => {
+        return '"' + inner.replace(/\\/g, '\\\\') + '"';
+      });
       // Aplicar transformaciones MATLAB→mathjs solo FUERA de strings:
       //   x'      → transpose(x)
       //   A\b     → inv(A)*b   (mldivide)
@@ -2484,6 +2488,13 @@ export function createEngine() {
       expr = applyOutsideStrings(expr, chunk =>
         chunk
           .replace(/~=/g, '!=')
+          // MATLAB || y && no existen en math.js — los traduce a las keywords `or`/`and`.
+          // OJO: deben ir ANTES del transpose para no confundir `||` con apostrofes.
+          .replace(/\|\|/g, ' or ')
+          .replace(/&&/g, ' and ')
+          // MATLAB ~ (NOT unario, "~x") → mathjs not(x). Solo cuando precede a
+          // identificador/parentesis/numero (no después de operador relacional).
+          .replace(/(^|[^=!])\s*~\s*(?=[A-Za-z_(0-9])/g, '$1 not ')
           .replace(/(\w+)'/g, 'transpose($1)')
           .replace(/(\w+)\s*\\\s*(\w+)/g, 'inv($1) * $2')
       );
@@ -3168,12 +3179,17 @@ export function createEngine() {
             return;
           }
           if (strict && !suppress) {
+            // Suprimir null/undefined: las funciones MATLAB void (view, title, xlabel,
+            // ylabel, shading, axis, etc.) no producen "ans =" en MATLAB real.
+            // Nuestros stubs devuelven null, asi que detectamos ese caso.
+            if (result == null) return;
             try { parser.set('ans', result); } catch {}
             results.push({
               line: startLine + 1, input: rawText, type: 'assign',
               varName: 'ans', value: result, formatted: formatValue(result),
             });
           } else {
+            if (result == null) return;
             results.push({
               line: startLine + 1, input: rawText, type: 'expr',
               value: result, formatted: suppress ? undefined : formatValue(result),

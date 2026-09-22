@@ -21,6 +21,65 @@ export interface PlotData {
 const COLORS = [0x4fc3f7, 0xff7043, 0x66bb6a, 0xab47bc, 0xffa726, 0xef5350, 0x26c6da, 0xec407a];
 const COLORS_LIGHT = [0x1976d2, 0xe64a19, 0x2e7d32, 0x7b1fa2, 0xf57c00, 0xc62828, 0x00838f, 0xad1457];
 
+// ── MATLAB TeX-style interpreter (defaults to 'tex' for title/xlabel/ylabel) ──
+// Convierte `\sigma_{xx}`, `\tau_{xy}`, `_{ij}`, `^{2}` a Unicode/subíndices.
+// Implementación mínima: cubre los símbolos griegos y subíndices/superíndices
+// más comunes en mecánica. Si falta alguno, el texto literal queda visible
+// (igual que MATLAB cuando interpreter='none').
+const TEX_GREEK: Record<string, string> = {
+  '\\alpha': 'α', '\\beta': 'β', '\\gamma': 'γ', '\\delta': 'δ',
+  '\\epsilon': 'ε', '\\zeta': 'ζ', '\\eta': 'η', '\\theta': 'θ',
+  '\\iota': 'ι', '\\kappa': 'κ', '\\lambda': 'λ', '\\mu': 'μ',
+  '\\nu': 'ν', '\\xi': 'ξ', '\\omicron': 'ο', '\\pi': 'π',
+  '\\rho': 'ρ', '\\sigma': 'σ', '\\tau': 'τ', '\\upsilon': 'υ',
+  '\\phi': 'φ', '\\chi': 'χ', '\\psi': 'ψ', '\\omega': 'ω',
+  '\\Gamma': 'Γ', '\\Delta': 'Δ', '\\Theta': 'Θ', '\\Lambda': 'Λ',
+  '\\Xi': 'Ξ', '\\Pi': 'Π', '\\Sigma': 'Σ', '\\Upsilon': 'Υ',
+  '\\Phi': 'Φ', '\\Psi': 'Ψ', '\\Omega': 'Ω',
+  '\\infty': '∞', '\\partial': '∂', '\\nabla': '∇',
+  '\\pm': '±', '\\times': '×', '\\cdot': '·', '\\degree': '°',
+  '\\leq': '≤', '\\geq': '≥', '\\neq': '≠', '\\approx': '≈',
+};
+const TEX_SUBS: Record<string, string> = {
+  '0':'₀','1':'₁','2':'₂','3':'₃','4':'₄','5':'₅','6':'₆','7':'₇','8':'₈','9':'₉',
+  'a':'ₐ','e':'ₑ','h':'ₕ','i':'ᵢ','j':'ⱼ','k':'ₖ','l':'ₗ','m':'ₘ','n':'ₙ',
+  'o':'ₒ','p':'ₚ','r':'ᵣ','s':'ₛ','t':'ₜ','u':'ᵤ','v':'ᵥ','x':'ₓ','y':'ᵧ',
+  // Uppercase: Unicode no tiene subíndice estándar para A-Z; usamos la
+  // versión minúscula cuando existe (más legible que el char literal).
+  'A':'ₐ','E':'ₑ','H':'ₕ','I':'ᵢ','J':'ⱼ','K':'ₖ','L':'ₗ','M':'ₘ','N':'ₙ',
+  'O':'ₒ','P':'ₚ','R':'ᵣ','S':'ₛ','T':'ₜ','U':'ᵤ','V':'ᵥ','X':'ₓ','Y':'ᵧ',
+  '+':'₊','-':'₋','=':'₌','(':'₍',')':'₎',
+};
+const TEX_SUPS: Record<string, string> = {
+  '0':'⁰','1':'¹','2':'²','3':'³','4':'⁴','5':'⁵','6':'⁶','7':'⁷','8':'⁸','9':'⁹',
+  'a':'ᵃ','b':'ᵇ','c':'ᶜ','d':'ᵈ','e':'ᵉ','f':'ᶠ','g':'ᵍ','h':'ʰ','i':'ⁱ',
+  'j':'ʲ','k':'ᵏ','l':'ˡ','m':'ᵐ','n':'ⁿ','o':'ᵒ','p':'ᵖ','r':'ʳ','s':'ˢ',
+  't':'ᵗ','u':'ᵘ','v':'ᵛ','w':'ʷ','x':'ˣ','y':'ʸ','z':'ᶻ',
+  '+':'⁺','-':'⁻','=':'⁼','(':'⁽',')':'⁾',
+};
+function texMap(s: string, map: Record<string,string>): string {
+  let out = '';
+  for (const ch of s) out += map[ch] ?? ch;
+  return out;
+}
+export function renderTeX(s: string | undefined): string {
+  if (!s) return '';
+  let out = s;
+  // 1. Comandos griegos/símbolos
+  for (const [k, v] of Object.entries(TEX_GREEK)) {
+    out = out.split(k).join(v);
+  }
+  // 2. Subíndice con llaves: _{xx}
+  out = out.replace(/_\{([^}]*)\}/g, (_m, g) => texMap(g, TEX_SUBS));
+  // 3. Subíndice de un carácter: _x
+  out = out.replace(/_([A-Za-z0-9])/g, (_m, c) => texMap(c, TEX_SUBS));
+  // 4. Superíndice con llaves: ^{2}
+  out = out.replace(/\^\{([^}]*)\}/g, (_m, g) => texMap(g, TEX_SUPS));
+  // 5. Superíndice de un carácter: ^2
+  out = out.replace(/\^([A-Za-z0-9])/g, (_m, c) => texMap(c, TEX_SUPS));
+  return out;
+}
+
 // ── SAP2000 contour colormap — replica EXACTA del "Display Deformed Shape →
 // Contours" de SAP2000/CSiBridge/ETABS. 14 stops:
 //   min(t=0)=magenta → rosa → rojo → naranja → amarillo → verde → cian → azul oscuro(t=1)
@@ -167,7 +226,7 @@ function render3DScene(data: PlotData, W: number, H: number): HTMLDivElement {
   // Title
   if (data.title) {
     const titleDiv = document.createElement('div');
-    titleDiv.textContent = data.title;
+    titleDiv.textContent = renderTeX(data.title);
     const titleColor = isLightTheme() ? 'rgba(0,0,0,0.85)' : 'rgba(255,255,255,0.85)';
     titleDiv.style.cssText = `position:absolute;top:8px;left:0;right:0;text-align:center;color:${titleColor};font:bold 13px sans-serif;pointer-events:none;`;
     container.appendChild(titleDiv);
@@ -458,14 +517,14 @@ function render2DCanvas(data: PlotData, W: number, H: number): HTMLCanvasElement
     ctx.fillStyle = getTextColor(0.85);
     ctx.font = 'bold 13px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(data.title, W / 2, 22);
+    ctx.fillText(renderTeX(data.title), W / 2, 22);
   }
   // Axis labels
   if (data.xlabel) {
     ctx.fillStyle = getTextColor(0.55);
     ctx.font = '12px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(data.xlabel, pad.left + pw / 2, H - 8);
+    ctx.fillText(renderTeX(data.xlabel), pad.left + pw / 2, H - 8);
   }
   if (data.ylabel) {
     ctx.save();
@@ -474,7 +533,7 @@ function render2DCanvas(data: PlotData, W: number, H: number): HTMLCanvasElement
     ctx.textAlign = 'center';
     ctx.translate(14, pad.top + ph / 2);
     ctx.rotate(-Math.PI / 2);
-    ctx.fillText(data.ylabel, 0, 0);
+    ctx.fillText(renderTeX(data.ylabel), 0, 0);
     ctx.restore();
   }
 

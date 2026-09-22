@@ -4,14 +4,59 @@ import type { EvalResult } from './engine';
 import { renderPlot } from './plotter';
 import { ViewCommand, renderStructure } from './viewer3d';
 
-export function renderOutput(container: HTMLElement, results: EvalResult[], editor?: HTMLTextAreaElement) {
+export function renderOutput(container: HTMLElement, results: EvalResult[], editor?: HTMLTextAreaElement, opts?: { mode?: 'hekatan-lab' | 'matlab' }) {
   container.innerHTML = '';
+  const matlabMode = opts?.mode === 'matlab';
+  // En modo MATLAB todo el output es texto plano monoespaciado, igual a la consola.
+  if (matlabMode) container.classList.add('matlab-console'); else container.classList.remove('matlab-console');
 
   for (const r of results) {
     const div = document.createElement('div');
     div.className = 'out-line';
     // data-line for output→code navigation
     if (r.line) div.setAttribute('data-line', String(r.line));
+
+    // ── Modo MATLAB: 100% script puro idéntico a MATLAB online ──
+    // Sin LaTeX, sin trucos. Comentarios ocultos. disp/fprintf texto plano.
+    // Todo lo que se ve aquí debe poder copiarse a MATLAB online y dar el mismo output.
+    if (matlabMode) {
+      switch (r.type) {
+        case 'blank': div.innerHTML = '&nbsp;'; break;
+        case 'separator': case 'comment': case 'funcdef':
+          div.style.display = 'none';
+          break;
+        case 'assign':
+          if (r.formatted === undefined) { div.style.display = 'none'; break; }
+          div.className = 'out-line out-matlab';
+          div.textContent = `${r.varName} =\n\n  ${toMatlabStr(r.value).replace(/\n/g, '\n  ')}\n`;
+          break;
+        case 'expr':
+          if (!r.formatted) { div.style.display = 'none'; break; }
+          div.className = 'out-line out-matlab';
+          div.textContent = `ans =\n\n  ${toMatlabStr(r.value).replace(/\n/g, '\n  ')}\n`;
+          break;
+        case 'disp':
+          div.className = 'out-line out-matlab';
+          div.textContent = toMatlabStr(r.value);
+          break;
+        case 'printf':
+          div.className = 'out-line out-matlab out-printf';
+          div.textContent = String(r.value ?? '');
+          break;
+        case 'plot':
+          try {
+            if (r.value instanceof ViewCommand) div.appendChild(renderStructure(r.value.data));
+            else div.appendChild(renderPlot(r.value));
+          } catch (e: any) { div.className = 'out-line out-error'; div.textContent = `Plot error: ${e.message}`; }
+          break;
+        case 'error':
+          div.className = 'out-line out-error out-matlab';
+          div.textContent = `Error: ${r.error}`;
+          break;
+      }
+      container.appendChild(div);
+      continue;
+    }
 
     switch (r.type) {
       case 'blank':
@@ -95,6 +140,11 @@ export function renderOutput(container: HTMLElement, results: EvalResult[], edit
       case 'disp':
         div.className = 'out-line out-disp';
         div.innerHTML = `<span class="out-result">${toMatlabStr(r.value)}</span>`;
+        break;
+
+      case 'printf':
+        div.className = 'out-line out-disp out-printf';
+        div.textContent = String(r.value ?? '');
         break;
 
       case 'error':

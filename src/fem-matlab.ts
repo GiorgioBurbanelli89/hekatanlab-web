@@ -313,6 +313,7 @@ end`
   {
     name: 'buildIsoDb',
     params: ['E', 'nu', 't'],
+    outputs: ['Db'],
     description: 'Matriz constitutiva flexion isotropica Db (3x3)',
     body: `factor = (E * t^3) / (12 * (1 - nu^2))
 Db = factor * [1, nu, 0; nu, 1, 0; 0, 0, (1-nu)/2]`
@@ -321,6 +322,7 @@ Db = factor * [1, nu, 0; nu, 1, 0; 0, 0, (1-nu)/2]`
   {
     name: 'buildIsoDs',
     params: ['E', 'nu', 't'],
+    outputs: ['Ds'],
     description: 'Matriz constitutiva corte isotropica Ds (2x2)',
     body: `ks = 5/6
 qs = E / (2 * (1 + nu))
@@ -330,6 +332,7 @@ Ds = [ks*qs*t, 0; 0, ks*qs*t]`
   {
     name: 'buildIsoQm',
     params: ['E', 'nu'],
+    outputs: ['Q'],
     description: 'Matriz constitutiva membrana isotropica Q (3x3)',
     body: `q1 = E / (1 - nu^2)
 Q = [q1, q1*nu, 0; q1*nu, q1, 0; 0, 0, q1*(1-nu)/2]`
@@ -338,6 +341,7 @@ Q = [q1, q1*nu, 0; q1*nu, q1, 0; 0, 0, q1*(1-nu)/2]`
   {
     name: 'shell_bending_B',
     params: ['x1','y1','x2','y2','x3','y3'],
+    outputs: ['Bb'],
     description: 'Matriz B de deformacion-flexion (3x18) para shell triangular',
     body: `x21 = x2-x1; x31 = x3-x1; x32 = x3-x2
 y23 = y2-y3; y31 = y3-y1; y12 = y1-y2
@@ -359,6 +363,7 @@ Bb(3,16) = -dNdx3; Bb(3,17) = dNdy3`
   {
     name: 'shell_shear_B',
     params: ['x1','y1','x2','y2','x3','y3'],
+    outputs: ['Bs'],
     description: 'Matriz B de deformacion-corte cell-smoothed (2x18) para shell triangular',
     body: `% Coordenadas del centroide
 cx = (x1+x2+x3)/3; cy = (y1+y2+y3)/3
@@ -432,6 +437,7 @@ end`
   {
     name: 'shell_membrane_K9',
     params: ['x1','y1','x2','y2','x3','y3','E','nu','t'],
+    outputs: ['Km9'],
     description: 'Membrana con drilling DOF alpha=1/8 (9x9) para shell triangular',
     body: `% Matriz constitutiva membrana
 q1 = E / (1 - nu^2)
@@ -490,6 +496,7 @@ Km9 = Kb9 + Kh`
   {
     name: 'k_shell_tri',
     params: ['E','nu','t','x1','y1','x2','y2','x3','y3'],
+    outputs: ['K'],
     description: 'Shell triangular 18x18: membrana(9x9) + flexion + corte. 6 DOF/nodo',
     body: `% Matrices constitutivas
 Db = buildIsoDb(E, nu, t)

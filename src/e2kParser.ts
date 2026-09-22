@@ -16,7 +16,23 @@ export interface E2kParsed {
   elementTypes: string[];  // 'COLUMN' | 'BEAM' | 'BRACE'
   elementStories: string[];
   materials: Map<string, { type: string; E: number; G: number; nu: number; density?: number }>;
-  frameSections: Map<string, { material: string; shape: string; D: number; B: number; TF: number; TW: number }>;
+  frameSections: Map<string, { material: string; shape: string; D: number; B: number; TF: number; TW: number;
+                              fillMaterial?: string;  // Para "Filled Steel Tube" (CFT)
+                              // Propiedades transformadas (calculadas si es CFT)
+                              A?: number; I33?: number; I22?: number; J?: number; S33?: number;
+                              n_modular?: number;
+                            }>;
+  shellProps: Map<string, {
+    propType: string;        // "Wall" | "Slab" | "Deck"
+    material: string;
+    modelingType?: string;   // "ShellThin" | "ShellThick" | "Membrane"
+    thickness: number;       // metros (efectivo)
+    deckType?: string;
+    fillMaterial?: string;   // Para Deck composite (concreto sobre lámina)
+    deckMaterial?: string;
+    deckSlabDepth?: number;
+    deckRibDepth?: number;
+  }>;
   elementSections: Map<number, string>;
   supports: Map<number, boolean[]>;
   loads: Map<number, number[]>;
@@ -30,7 +46,12 @@ export function parseE2k(text: string): E2kParsed {
   const units = { force: "TONF", length: "M" };
   const stories: { name: string; height: number; elev: number }[] = [];
   const materials = new Map<string, { type: string; E: number; G: number; nu: number; density?: number }>();
-  const frameSections = new Map<string, { material: string; shape: string; D: number; B: number; TF: number; TW: number }>();
+  const frameSections = new Map<string, { material: string; shape: string; D: number; B: number; TF: number; TW: number;
+                                          fillMaterial?: string;
+                                          A?: number; I33?: number; I22?: number; J?: number; S33?: number;
+                                          n_modular?: number;
+                                        }>();
+  const shellProps = new Map<string, any>();
   const pointCoords = new Map<string, [number, number]>();
   const lineConns: { name: string; type: string; pt1: string; pt2: string; nStories: number }[] = [];
   const areaConns: { name: string; pts: string[]; nStories: number }[] = [];
@@ -85,6 +106,60 @@ export function parseE2k(text: string): E2kParsed {
         const bM = line.match(/\bB\s+([\d.eE+-]+)/); if (bM) sec.B = parseFloat(bM[1]);
         const tfM = line.match(/\bTF\s+([\d.eE+-]+)/); if (tfM) sec.TF = parseFloat(tfM[1]);
         const twM = line.match(/\bTW\s+([\d.eE+-]+)/); if (twM) sec.TW = parseFloat(twM[1]);
+        // CFT: capturar el material de relleno (concreto)
+        const fillM = line.match(/FILLMATERIAL\s+"([^"]+)"/); if (fillM) sec.fillMaterial = fillM[1];
+      }
+    }
+
+    if (currentSection === "SLAB PROPERTIES" ||
+        currentSection === "WALL PROPERTIES" ||
+        currentSection === "DECK PROPERTIES") {
+      const sm = line.match(/SHELLPROP\s+"([^"]+)"/);
+      if (sm) {
+        const name = sm[1];
+        const propTypeM = line.match(/PROPTYPE\s+"([^"]+)"/);
+        const matM      = line.match(/(?<!CONC|DECK)MATERIAL\s+"([^"]+)"/);
+        const modM      = line.match(/MODELINGTYPE\s+"([^"]+)"/);
+        const wtM       = line.match(/WALLTHICKNESS\s+([\d.eE+-]+)/);
+        const stM       = line.match(/SLABTHICKNESS\s+([\d.eE+-]+)/);
+        const dckTM     = line.match(/DECKTYPE\s+"([^"]+)"/);
+        const concMatM  = line.match(/CONCMATERIAL\s+"([^"]+)"/);
+        const dckMatM   = line.match(/DECKMATERIAL\s+"([^"]+)"/);
+        const dckSlabM  = line.match(/DECKSLABDEPTH\s+([\d.eE+-]+)/);
+        const dckRibM   = line.match(/DECKRIBDEPTH\s+([\d.eE+-]+)/);
+        // Espesor efectivo: wall→WALLTHICKNESS, slab→SLABTHICKNESS,
+        // deck→DECKSLABDEPTH (capa concreto sobre lámina, ignorando rib).
+        const thickness = wtM ? parseFloat(wtM[1])
+                        : stM ? parseFloat(stM[1])
+                        : dckSlabM ? parseFloat(dckSlabM[1])
+                        : 0.15;
+        // Tipo de modelado: para Deck con DECKTYPE Filled, ETABS lo trata como
+        // MEMBRANA en su plano (sin flexión fuera del plano). Forzamos Membrane.
+        const isDeck = (propTypeM?.[1] === "Deck") || !!dckTM;
+        const modelingType = isDeck
+          ? "Membrane"
+          : (modM?.[1] ?? "ShellThin");
+        // Property modifiers en shells:
+        //   F11/F22/F12 (membrana), M11/M22/M12 (flexión), V13/V23 (corte),
+        //   MASS, WEIGHT — multiplicadores de las rigideces ETABS
+        const shellMods: Record<string, number> = {};
+        const reMod = /(F11|F22|F12|M11|M22|M12|V13|V23|MASS|WEIGHT)\s+([\d.eE+-]+)/g;
+        let mmS: RegExpExecArray | null;
+        while ((mmS = reMod.exec(line)) !== null) {
+          shellMods[mmS[1]] = parseFloat(mmS[2]);
+        }
+        shellProps.set(name, {
+          propType: propTypeM?.[1] ?? "Slab",
+          material: matM?.[1] ?? concMatM?.[1] ?? "concrete",
+          modelingType,
+          thickness,
+          deckType: dckTM?.[1],
+          fillMaterial: concMatM?.[1],
+          deckMaterial: dckMatM?.[1],
+          deckSlabDepth: dckSlabM ? parseFloat(dckSlabM[1]) : undefined,
+          deckRibDepth: dckRibM ? parseFloat(dckRibM[1]) : undefined,
+          modifiers: shellMods,
+        });
       }
     }
 
@@ -113,7 +188,47 @@ export function parseE2k(text: string): E2kParsed {
 
     if (currentSection === "LINE ASSIGNS") {
       const lam = line.match(/LINEASSIGN\s+"([^"]+)"\s+"([^"]+)".*SECTION\s+"([^"]+)"/);
-      if (lam) lineAssigns.set(`${lam[1]}@${lam[2]}`, { story: lam[2], section: lam[3] });
+      if (lam) {
+        // Captura RIGIDZONE (brazos rígidos en juntas viga-columna)
+        const rzM = line.match(/RIGIDZONE\s+([\d.eE+-]+)/);
+        const rigidZone = rzM ? parseFloat(rzM[1]) : 0;
+        // LENGTHOFFI / LENGTHOFFJ — offsets explícitos en cada extremo (m)
+        const lenIM = line.match(/LENGTHOFFI\s+([\d.eE+-]+)/);
+        const lenJM = line.match(/LENGTHOFFJ\s+([\d.eE+-]+)/);
+        // CARDINALPT (1-11) — punto cardinal del eje del frame
+        const cpM = line.match(/CARDINALPT\s+(\d+)/);
+        // INSERTPOINT — alternativa a CARDINALPT en ETABS modernos
+        const ipM = line.match(/INSERTPOINT\s+(\d+)/);
+        // RELEASE "TI M2I M2J M3I M3J" — liberaciones de extremo
+        const relM = line.match(/RELEASE\s+"([^"]+)"/);
+        const releases = relM ? relM[1].split(/\s+/).filter(s => s.length) : [];
+        // PROPMODIFIERS — factores en propiedades del elemento
+        // Formato: PROPMODIFIERS A 0.5 I22 0.7 ...
+        const modifiers: Record<string, number> = {};
+        const modBlock = line.match(/PROPMODIFIERS\s+([^"]+?)(?=\s+[A-Z]+\s+"|$)/);
+        if (modBlock) {
+          const re = /(A|AS2|AS3|J|I22|I33|MASS|WEIGHT)\s+([\d.eE+-]+)/g;
+          let mm: RegExpExecArray | null;
+          while ((mm = re.exec(modBlock[1])) !== null) {
+            modifiers[mm[1]] = parseFloat(mm[2]);
+          }
+        }
+        lineAssigns.set(`${lam[1]}@${lam[2]}`, {
+          story: lam[2],
+          section: lam[3],
+          rigidZone,
+          lengthOffI: lenIM ? parseFloat(lenIM[1]) : 0,
+          lengthOffJ: lenJM ? parseFloat(lenJM[1]) : 0,
+          cardinalPt: cpM ? parseInt(cpM[1]) : (ipM ? parseInt(ipM[1]) : 10),  // 10 = centroide
+          releases,
+          modifiers,
+        } as any);
+      }
+    }
+
+    if (currentSection === "SHELL ASSIGNS") {
+      // ETABS también puede tener AREAASSIGN para shells (slabs/decks/walls)
+      // Por ahora capturamos la asignación básica.
     }
 
     if (currentSection === "FRAME OBJECT LOADS") {
@@ -244,12 +359,56 @@ export function parseE2k(text: string): E2kParsed {
     }
   }
 
+  // ── Calcular sección transformada para CFT (Filled Steel Tube) ──
+  // Si la sección tiene fillMaterial (concreto relleno) y shape=Filled Steel Tube,
+  // calculamos las propiedades transformadas (base = acero) usando A_t = A_s + A_c/n.
+  for (const [_name, sec] of frameSections) {
+    const isCFT = sec.fillMaterial && /filled\s+steel\s+tube/i.test(sec.shape);
+    if (!isCFT) continue;
+    const matSteel = materials.get(sec.material);
+    const matFill  = materials.get(sec.fillMaterial!);
+    if (!matSteel || !matFill || !matSteel.E || !matFill.E) continue;
+    const n = matSteel.E / matFill.E;
+    sec.n_modular = n;
+    // Geometría: D = total depth, B = total width, TF = flange thickness, TW = web thickness
+    // (En CFT cuadrado típico TF = TW = espesor del tubo)
+    const D = sec.D, B = sec.B, tf = sec.TF, tw = sec.TW;
+    const Dinner = D - 2 * tf;
+    const Binner = B - 2 * tw;
+    const A_outer = D * B;
+    const A_inner = Dinner * Binner;
+    const A_steel = A_outer - A_inner;
+    const A_concrete = A_inner;
+    sec.A = A_steel + A_concrete / n;
+    // Inercias (asumiendo sección rectangular pura — válido para tubo cuadrado/rectangular)
+    const I_outer = (B * Math.pow(D, 3)) / 12;
+    const I_inner = (Binner * Math.pow(Dinner, 3)) / 12;
+    const I_steel = I_outer - I_inner;
+    const I_concrete = I_inner;
+    sec.I33 = I_steel + I_concrete / n;
+    // I22 (eje débil) — para sección cuadrada igual a I33; para rectangular:
+    const I_outer22 = (D * Math.pow(B, 3)) / 12;
+    const I_inner22 = (Dinner * Math.pow(Binner, 3)) / 12;
+    sec.I22 = (I_outer22 - I_inner22) + I_inner22 / n;
+    // J (constante torsional) — Bredt thin-wall + concreto sólido
+    const A_m_steel = (D - tf) * (B - tw);
+    const U_steel   = 2 * ((D - tf) + (B - tw));
+    const J_steel   = (4 * A_m_steel * A_m_steel * tf) / U_steel;
+    // Para concreto cuadrado sólido: J ≈ 0.1406 * b^4
+    const beta = 0.1406;
+    const J_concrete = beta * Math.pow(Math.min(Dinner, Binner), 4);
+    sec.J = J_steel + J_concrete / n;
+    // S33 (módulo elástico)
+    sec.S33 = sec.I33 / (D / 2);
+  }
+
   return {
     nodes, nodeNames, elements, elementNames, elementTypes,
-    elementStories: elementStoriesArr, materials, frameSections,
+    elementStories: elementStoriesArr, materials, frameSections, shellProps,
     elementSections, supports: supportsMap, loads: loadsMap,
     stories: stories.reverse(), units, title,
-  };
+    lineAssigns,  // RIGIDZONE, releases, cardinalPt, modifiers por elemento
+  } as any;
 }
 
 // ═══════════════════════════════════════════
@@ -258,6 +417,11 @@ export function parseE2k(text: string): E2kParsed {
 export function e2kToMatlab(parsed: E2kParsed): string {
   const L: string[] = [];
   const { nodes, elements, elementTypes, materials, frameSections, elementSections, supports, loads, stories, units } = parsed;
+  // Detectar si hay LINEASSIGN con RIGIDZONE / lengthOff (brazos rígidos)
+  // Se reporta como info pero las ecuaciones de barra no las aplica todavía.
+  const lineAssignsAny = (parsed as any).lineAssigns;
+  const hasRigidZones = lineAssignsAny && Array.from(lineAssignsAny.values?.() ?? []).some((la: any) => la?.rigidZone > 0);
+  void hasRigidZones; // marcador para implementación futura
 
   L.push(`% ═══════════════════════════════════════════════════`);
   L.push(`% Modelo importado de ETABS (.e2k)`);
@@ -286,6 +450,60 @@ export function e2kToMatlab(parsed: E2kParsed): string {
   L.push(`% ${elementTypes.map((t, i) => `E${i + 1}=${t}`).join(', ')}`);
   L.push(``);
 
+  // ── Shell properties (Wall, Slab, Deck) ──
+  if ((parsed as any).shellProps && (parsed as any).shellProps.size > 0) {
+    L.push(`% ── Propiedades de shell (Wall/Slab/Deck) ──`);
+    for (const [name, sp] of (parsed as any).shellProps) {
+      const extra = sp.deckType ? ` [Deck composite: ${sp.deckMaterial}+${sp.fillMaterial}, slab=${sp.deckSlabDepth}m, rib=${sp.deckRibDepth}m]` : '';
+      L.push(`% ${name}: ${sp.propType} ${sp.modelingType}, ${sp.material}, t=${sp.thickness} ${units.length}${extra}`);
+      const mods = sp.modifiers || {};
+      const modStr = Object.entries(mods).map(([k,v]) => `${k}=${v}`).join(', ');
+      if (modStr) L.push(`%   modifiers: ${modStr}`);
+    }
+    L.push(``);
+  }
+
+  // ── Brazos rígidos / cardinal points / releases (resumen) ──
+  // Por ahora se reporta como info; el solver puede aplicarlas en una iteración futura.
+  const _laAny = (parsed as any).lineAssigns as Map<string, any> | undefined;
+  if (_laAny && _laAny.size > 0) {
+    let cntRZ = 0, cntRel = 0, cntCP = 0, cntMod = 0;
+    const releaseSet = new Set<string>(); const cpSet = new Set<number>();
+    for (const v of _laAny.values()) {
+      if (v.rigidZone && v.rigidZone > 0) cntRZ++;
+      if (v.releases && v.releases.length > 0) { cntRel++; for (const r of v.releases) releaseSet.add(r); }
+      if (v.cardinalPt && v.cardinalPt !== 10) { cntCP++; cpSet.add(v.cardinalPt); }
+      if (v.modifiers && Object.keys(v.modifiers).length > 0) cntMod++;
+    }
+    if (cntRZ + cntRel + cntCP + cntMod > 0) {
+      L.push(`% ── Asignaciones especiales en frames ──`);
+      if (cntRZ  > 0) L.push(`% ${cntRZ} elementos con RIGIDZONE (brazos rigidos en juntas viga-columna)`);
+      if (cntRel > 0) L.push(`% ${cntRel} elementos con RELEASE (${[...releaseSet].sort().join(', ')})`);
+      if (cntCP  > 0) L.push(`% ${cntCP} elementos con CARDINALPT distinto de centroide (${[...cpSet].join(',')})`);
+      if (cntMod > 0) L.push(`% ${cntMod} elementos con PROPMODIFIERS aplicados`);
+      L.push(``);
+    }
+  }
+
+  // ── Resumen de secciones (incluye sección transformada CFT) ──
+  L.push(`% ── Secciones definidas en ETABS ──`);
+  for (const [name, sec] of frameSections) {
+    if (sec.A != null && sec.I33 != null) {
+      // CFT — mostrar propiedades transformadas
+      L.push(`% ${name}: ${sec.shape}, ${sec.material} + relleno ${sec.fillMaterial}`);
+      L.push(`%   D=${sec.D} B=${sec.B} TF=${sec.TF} TW=${sec.TW}`);
+      L.push(`%   n_modular = Es/Ec = ${sec.n_modular?.toFixed(4)}`);
+      L.push(`%   A_t   = ${sec.A.toExponential(6)} ${units.length}^2  (sección transformada)`);
+      L.push(`%   I33_t = ${sec.I33.toExponential(6)} ${units.length}^4`);
+      L.push(`%   I22_t = ${sec.I22?.toExponential(6)} ${units.length}^4`);
+      L.push(`%   J_t   = ${sec.J?.toExponential(6)} ${units.length}^4`);
+      L.push(`%   S33_t = ${sec.S33?.toExponential(6)} ${units.length}^3`);
+    } else {
+      L.push(`% ${name}: ${sec.shape}, ${sec.material}, D=${sec.D} B=${sec.B}`);
+    }
+  }
+  L.push(``);
+
   // Properties per element
   L.push(`% ── Propiedades [E, A, Iz, Iy, J, G] por elemento ──`);
   const defaultMat = materials.values().next().value || { E: 25e6, nu: 0.2, G: 10e6 };
@@ -298,10 +516,11 @@ export function e2kToMatlab(parsed: E2kParsed): string {
     const nu = mat.nu || 0.2;
     const G = mat.G || E / (2 * (1 + nu));
     const D = sec?.D || 0.3, B = sec?.B || 0.3;
-    const A = D * B;
-    const Iz = B * D ** 3 / 12;
-    const Iy = D * B ** 3 / 12;
-    const J = Math.min(D, B) * Math.max(D, B) ** 3 / 3 * 0.3;
+    // Si la sección es CFT y ya calculamos transformada, usarla:
+    const A  = (sec?.A   != null) ? sec.A   : D * B;
+    const Iz = (sec?.I33 != null) ? sec.I33 : B * D ** 3 / 12;
+    const Iy = (sec?.I22 != null) ? sec.I22 : D * B ** 3 / 12;
+    const J  = (sec?.J   != null) ? sec.J   : Math.min(D, B) * Math.max(D, B) ** 3 / 3 * 0.3;
     propRows.push(`  ${E}, ${A}, ${Iz}, ${Iy}, ${J}, ${G}`);
   }
   L.push(`props = [${propRows.join(';\n')}]`);
@@ -336,8 +555,8 @@ export function e2kToMatlab(parsed: E2kParsed): string {
   L.push(`nDof = nNodes * dofPerNode`);
   L.push(``);
 
-  L.push(`% ── Visualización 3D ──`);
-  L.push(`view3d(nodes, elem, supports)`);
+  L.push(`% ── Visualización 3D (opcional, si tienes show3d disponible) ──`);
+  L.push(`% show3d(nodes, elem, supports)  % descomenta si tienes la función`);
   L.push(``);
 
   L.push(`% ═══════════════════════════════════════════════════`);

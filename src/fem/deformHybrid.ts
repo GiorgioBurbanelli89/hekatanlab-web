@@ -8,7 +8,7 @@
  * Reemplaza deformCpp.ts que usa WASM para TODO
  */
 
-import { flatten, lusolve, multiply, subset, index, lup, sparse } from "mathjs";
+import { flatten, lusolve, multiply, subset, index, lup, sparse, matrix as mathMatrix } from "mathjs";
 import {
   Node,
   Element,
@@ -30,9 +30,7 @@ const WASM_DOF_THRESHOLD = 300;
  * Good for systems < 300 DOF
  */
 function solveTS(Kfree: number[][], Ffree: number[]): number[] {
-  const Ksparse = sparse(Kfree);
-  const lu_decomp = lup(Ksparse);
-  const result = lusolve(lu_decomp, Ffree);
+  const result = lusolve(Kfree, Ffree);
   return flatten(result) as unknown as number[];
 }
 
@@ -110,11 +108,28 @@ export function deformHybrid(
     dof
   );
 
+  // Regularize: add small stiffness to zero-diagonal entries (prevents singularity for truss/bar)
+  const kArr = stiffnesses.toArray ? (stiffnesses as any).toArray() : stiffnesses;
+  const kMat = kArr as number[][];
+  let kMax = 0;
+  for (let i = 0; i < dof; i++) kMax = Math.max(kMax, Math.abs(kMat[i][i]));
+  const eps = kMax * 1e-10;
+  let regularized = 0;
+  for (let i = 0; i < dof; i++) {
+    if (Math.abs(kMat[i][i]) < eps) { kMat[i][i] = eps; regularized++; }
+  }
+  if (regularized > 0) console.log(`[deformHybrid] Regularized ${regularized} zero-diagonal DOFs (eps=${eps.toExponential(2)})`);
+
   const t1 = performance.now();
 
-  // Step 2: Extract free submatrix and force vector
-  const forcesFree = subset(appliedForces, index(freeInd)) as number[];
-  const stiffnessesFree = subset(stiffnesses, index(freeInd, freeInd)) as number[][];
+  // Step 2: Extract free submatrix and force vector (manual — avoids math.js subset issues)
+  const forcesFree = freeInd.map(i => appliedForces[i] || 0);
+  const stiffnessesFree: number[][] = [];
+  for (const i of freeInd) {
+    const row: number[] = [];
+    for (const j of freeInd) row.push(kMat[i][j]);
+    stiffnessesFree.push(row);
+  }
 
   // Step 3: Solve — choose TS or WASM based on system size
   const nFree = freeInd.length;
@@ -132,15 +147,15 @@ export function deformHybrid(
 
   const t2 = performance.now();
 
-  // Step 4: Full displacement vector
-  const deformationsArray: number[] = subset(
-    Array(dof).fill(0),
-    index(freeInd),
-    deformationFreeFlat
-  );
+  // Debug solve result
+  // Step 4: Full displacement vector (manual mapping)
+  const deformationsArray: number[] = new Array(dof).fill(0);
+  for (let k = 0; k < freeInd.length; k++) {
+    deformationsArray[freeInd[k]] = deformationFreeFlat[k];
+  }
 
   // Step 5: Reactions
-  const reactionsArray = multiply(stiffnesses, deformationsArray) as number[];
+  const reactionsArray = multiply(kMat, deformationsArray) as number[];
 
   const t3 = performance.now();
   console.log(`[deformHybrid] Assembly: ${(t1 - t0).toFixed(1)}ms | Solve: ${(t2 - t1).toFixed(1)}ms | Post: ${(t3 - t2).toFixed(1)}ms | Total: ${(t3 - t0).toFixed(1)}ms`);

@@ -140,7 +140,6 @@ export function assemble(Kg: math.Matrix, Ke: math.Matrix, dofs: number[]): math
   const kg = Kg.toArray() as number[][];
   const ke = Ke.toArray() as number[][];
   const n = dofs.length;
-  console.log('[DBG-ASM] dofs:', dofs, 'Ke(0,0):', ke[0]?.[0], 'Kg size:', kg.length);
   for (let i = 0; i < n; i++) {
     for (let j = 0; j < n; j++) {
       const gi = dofs[i] - 1; // 1-based → 0-based
@@ -150,8 +149,107 @@ export function assemble(Kg: math.Matrix, Ke: math.Matrix, dofs: number[]): math
       }
     }
   }
-  console.log('[DBG-ASM] after: Kg(0,0)=', kg[0][0], 'Kg(1,1)=', kg[1]?.[1]);
   return math.matrix(kg);
+}
+
+// ── Space Frame Element with 3-node orientation (Logan Problem 13.1) ──
+// Returns GLOBAL 12×12 stiffness: T' * Klocal * T
+// coord: [[x1,y1,z1], [x2,y2,z2], [x3,y3,z3]] — 3rd node defines local xy plane
+export function space_frame_ke(E: number, G: number, Iz: number, Iy: number,
+  J: number, A: number, coord: number[][]): math.Matrix {
+  const n1 = coord[0], n2 = coord[1], n3 = coord[2];
+  const dx = n2[0]-n1[0], dy = n2[1]-n1[1], dz = n2[2]-n1[2];
+  const L = Math.sqrt(dx*dx + dy*dy + dz*dz);
+  const EIz = E*Iz, EIy = E*Iy, GJ = G*J, EA = E*A;
+  const L2 = L*L, L3 = L2*L;
+
+  // Local axes from 3-node orientation
+  const ex = [dx/L, dy/L, dz/L];
+  const v31 = [n3[0]-n1[0], n3[1]-n1[1], n3[2]-n1[2]];
+  const v21 = [n2[0]-n1[0], n2[1]-n1[1], n2[2]-n1[2]];
+  // ey = cross(n3-n1, n2-n1) normalized
+  let eyy = [v31[1]*v21[2]-v31[2]*v21[1], v31[2]*v21[0]-v31[0]*v21[2], v31[0]*v21[1]-v31[1]*v21[0]];
+  const eyn = Math.sqrt(eyy[0]*eyy[0]+eyy[1]*eyy[1]+eyy[2]*eyy[2]);
+  const ey = [eyy[0]/eyn, eyy[1]/eyn, eyy[2]/eyn];
+  // ez = cross(ex, ey)
+  const ez = [ex[1]*ey[2]-ex[2]*ey[1], ex[2]*ey[0]-ex[0]*ey[2], ex[0]*ey[1]-ex[1]*ey[0]];
+
+  // H = [ex; ey; ez] — 3×3 rotation
+  const H = [ex, ey, ez];
+  // T = block diagonal 12×12
+  const T: number[][] = Array.from({length:12}, () => Array(12).fill(0));
+  for (let b = 0; b < 4; b++) {
+    for (let i = 0; i < 3; i++)
+      for (let j = 0; j < 3; j++)
+        T[b*3+i][b*3+j] = H[i][j];
+  }
+
+  // Local stiffness (same as k_frame3d)
+  const kl: number[][] = Array.from({length:12}, () => Array(12).fill(0));
+  kl[0][0]=EA/L; kl[0][6]=-EA/L; kl[6][0]=-EA/L; kl[6][6]=EA/L;
+  kl[3][3]=GJ/L; kl[3][9]=-GJ/L; kl[9][3]=-GJ/L; kl[9][9]=GJ/L;
+  // Bending z
+  kl[1][1]=12*EIz/L3; kl[1][5]=6*EIz/L2; kl[1][7]=-12*EIz/L3; kl[1][11]=6*EIz/L2;
+  kl[5][1]=6*EIz/L2; kl[5][5]=4*EIz/L; kl[5][7]=-6*EIz/L2; kl[5][11]=2*EIz/L;
+  kl[7][1]=-12*EIz/L3; kl[7][5]=-6*EIz/L2; kl[7][7]=12*EIz/L3; kl[7][11]=-6*EIz/L2;
+  kl[11][1]=6*EIz/L2; kl[11][5]=2*EIz/L; kl[11][7]=-6*EIz/L2; kl[11][11]=4*EIz/L;
+  // Bending y
+  kl[2][2]=12*EIy/L3; kl[2][4]=-6*EIy/L2; kl[2][8]=-12*EIy/L3; kl[2][10]=-6*EIy/L2;
+  kl[4][2]=-6*EIy/L2; kl[4][4]=4*EIy/L; kl[4][8]=6*EIy/L2; kl[4][10]=2*EIy/L;
+  kl[8][2]=-12*EIy/L3; kl[8][4]=6*EIy/L2; kl[8][8]=12*EIy/L3; kl[8][10]=6*EIy/L2;
+  kl[10][2]=-6*EIy/L2; kl[10][4]=2*EIy/L; kl[10][8]=6*EIy/L2; kl[10][10]=4*EIy/L;
+
+  // ke_global = T' * kl * T
+  const Tm = math.matrix(T);
+  const Klm = math.matrix(kl);
+  return math.multiply(math.transpose(Tm), math.multiply(Klm, Tm)) as math.Matrix;
+}
+
+// ── Space Frame Consistent Mass (Logan) ──
+// Returns GLOBAL 12×12 mass matrix: T' * ml * T
+export function space_frame_mass(m_bar: number, I0: number, A: number, coord: number[][]): math.Matrix {
+  const n1 = coord[0], n2 = coord[1], n3 = coord[2];
+  const dx = n2[0]-n1[0], dy = n2[1]-n1[1], dz = n2[2]-n1[2];
+  const L = Math.sqrt(dx*dx + dy*dy + dz*dz);
+  const L2 = L*L;
+  const r = I0/A; // ratio
+
+  // Local axes
+  const ex = [dx/L, dy/L, dz/L];
+  const v31 = [n3[0]-n1[0], n3[1]-n1[1], n3[2]-n1[2]];
+  const v21 = [n2[0]-n1[0], n2[1]-n1[1], n2[2]-n1[2]];
+  let eyy = [v31[1]*v21[2]-v31[2]*v21[1], v31[2]*v21[0]-v31[0]*v21[2], v31[0]*v21[1]-v31[1]*v21[0]];
+  const eyn = Math.sqrt(eyy[0]*eyy[0]+eyy[1]*eyy[1]+eyy[2]*eyy[2]);
+  const ey = [eyy[0]/eyn, eyy[1]/eyn, eyy[2]/eyn];
+  const ez = [ex[1]*ey[2]-ex[2]*ey[1], ex[2]*ey[0]-ex[0]*ey[2], ex[0]*ey[1]-ex[1]*ey[0]];
+  const H = [ex, ey, ez];
+  const T: number[][] = Array.from({length:12}, () => Array(12).fill(0));
+  for (let b = 0; b < 4; b++)
+    for (let i = 0; i < 3; i++)
+      for (let j = 0; j < 3; j++)
+        T[b*3+i][b*3+j] = H[i][j];
+
+  // Consistent mass matrix (local)
+  const ml: number[][] = [
+    [140,0,0,0,0,0, 70,0,0,0,0,0],
+    [0,156,0,0,0,22*L, 0,54,0,0,0,-13*L],
+    [0,0,156,0,-22*L,0, 0,0,54,0,13*L,0],
+    [0,0,0,140*r,0,0, 0,0,0,70*r,0,0],
+    [0,0,-22*L,0,4*L2,0, 0,0,-13*L,0,-3*L2,0],
+    [0,22*L,0,0,0,4*L2, 0,13*L,0,0,0,-3*L2],
+    [70,0,0,0,0,0, 140,0,0,0,0,0],
+    [0,54,0,0,0,13*L, 0,156,0,0,0,-22*L],
+    [0,0,54,0,-13*L,0, 0,0,156,0,22*L,0],
+    [0,0,0,70*r,0,0, 0,0,0,140*r,0,0],
+    [0,0,13*L,0,-3*L2,0, 0,0,22*L,0,4*L2,0],
+    [0,-13*L,0,0,0,-3*L2, 0,-22*L,0,0,0,4*L2]
+  ];
+
+  // Scale and transform: m_bar*L/420 * T' * ml * T
+  const scale = m_bar * L / 420;
+  const Tm = math.matrix(T);
+  const Mlm = math.matrix(ml.map(row => row.map(v => v * scale)));
+  return math.multiply(math.transpose(Tm), math.multiply(Mlm, Tm)) as math.Matrix;
 }
 
 // ── CST (Constant Strain Triangle): 6×6 plane stress stiffness ──
@@ -265,4 +363,234 @@ export function k_q4(E: number, nu: number, t: number, coords: number[][]): math
   }
 
   return math.matrix(K);
+}
+
+// ── Plate Q4 Mindlin-Reissner: 12×12 plate bending stiffness ──
+// 3 DOF/node: w, theta_x, theta_y
+// Selective integration: 2×2 Gauss bending + 1×1 Gauss shear (no locking)
+// k_plate_q4(E, nu, t, kappa, coords) coords=[[x1,y1],[x2,y2],[x3,y3],[x4,y4]]
+export function k_plate_q4(E: number, nu: number, t: number, kappa: number, coords: number[][]): math.Matrix {
+  const K: number[][] = Array.from({length: 12}, () => Array(12).fill(0));
+  const Dc = E*t*t*t/(12*(1-nu*nu));
+  const Db = [[Dc, Dc*nu, 0],[Dc*nu, Dc, 0],[0, 0, Dc*(1-nu)/2]];
+  const Sc = kappa*E*t/(2*(1+nu));
+  const Ds = [[Sc,0],[0,Sc]];
+
+  function ev(xi: number, eta: number) {
+    const N = [(1-xi)*(1-eta)/4,(1+xi)*(1-eta)/4,(1+xi)*(1+eta)/4,(1-xi)*(1+eta)/4];
+    const dxi = [-(1-eta)/4,(1-eta)/4,(1+eta)/4,-(1+eta)/4];
+    const det = [-(1-xi)/4,-(1+xi)/4,(1+xi)/4,(1-xi)/4];
+    let J11=0,J12=0,J21=0,J22=0;
+    for(let i=0;i<4;i++){J11+=dxi[i]*coords[i][0];J12+=dxi[i]*coords[i][1];J21+=det[i]*coords[i][0];J22+=det[i]*coords[i][1];}
+    const dJ=J11*J22-J12*J21;
+    const dx:number[]=[],dy:number[]=[];
+    for(let i=0;i<4;i++){dx.push((J22*dxi[i]-J12*det[i])/dJ);dy.push((-J21*dxi[i]+J11*det[i])/dJ);}
+    return {N,dx,dy,dJ};
+  }
+
+  // Bending 2×2 Gauss
+  const g=1/Math.sqrt(3);
+  for(const[xi,eta]of[[-g,-g],[g,-g],[g,g],[-g,g]]as number[][]){
+    const{dx,dy,dJ}=ev(xi,eta);
+    // Bb (3×12): κ_xx = ∂θ_y/∂x, κ_yy = -∂θ_x/∂y, κ_xy = ∂θ_y/∂y - ∂θ_x/∂x
+    // DOFs per node: [w(3i), θ_x(3i+1), θ_y(3i+2)]
+    const Bb:number[][]=[[],[],[]];
+    for(let i=0;i<4;i++){
+      // κ_xx = ∂θ_y/∂x → col 3i+2
+      Bb[0].push(0, 0, dx[i]);
+      // κ_yy = -∂θ_x/∂y → col 3i+1 with negative sign
+      Bb[1].push(0, -dy[i], 0);
+      // κ_xy = ∂θ_y/∂y - ∂θ_x/∂x → col 3i+1 and 3i+2
+      Bb[2].push(0, -dx[i], dy[i]);
+    }
+    const f=Math.abs(dJ);
+    for(let i=0;i<12;i++)for(let j=0;j<12;j++){let s=0;for(let p=0;p<3;p++)for(let q=0;q<3;q++)s+=Bb[p][i]*Db[p][q]*Bb[q][j];K[i][j]+=f*s;}
+  }
+
+  // Shear 1×1 Gauss center
+  // γ_xz = ∂w/∂x - θ_y, γ_yz = ∂w/∂y + θ_x
+  {
+    const{N,dx,dy,dJ}=ev(0,0);
+    const Bs:number[][]=[[],[]];
+    for(let i=0;i<4;i++){
+      // γ_xz = ∂w/∂x - θ_y → w(3i) and θ_y(3i+2) with negative
+      Bs[0].push(dx[i], 0, -N[i]);
+      // γ_yz = ∂w/∂y + θ_x → w(3i) and θ_x(3i+1)
+      Bs[1].push(dy[i], N[i], 0);
+    }
+    const f=Math.abs(dJ)*4;
+    for(let i=0;i<12;i++)for(let j=0;j<12;j++){let s=0;for(let p=0;p<2;p++)for(let q=0;q<2;q++)s+=Bs[p][i]*Ds[p][q]*Bs[q][j];K[i][j]+=f*s;}
+  }
+
+  return math.matrix(K);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MITC4 Mindlin-Reissner plate element (Bathe & Dvorkin 1986)
+// Mixed Interpolation of Tensorial Components — no shear locking
+// 12×12 stiffness matrix, 3 DOF/node: [w, θ_x, θ_y]
+// Full 2×2 Gauss integration for both bending and shear
+// Ref: Owen & Hinton "FE in Plasticity" §6.4.8-6.4.10 (BMATPB, MODPB)
+// ═══════════════════════════════════════════════════════════════════════════
+export function k_plate_mitc4(E: number, nu: number, t: number, kappa: number, coords: number[][]): math.Matrix {
+  const nDof = 12;
+  const K: number[][] = Array.from({length: nDof}, () => Array(nDof).fill(0));
+
+  // ─── Material matrices (Owen §6.4.10 MODPB) ───
+  const Dc = E * t * t * t / (12 * (1 - nu * nu));
+  const Db = [[Dc, Dc * nu, 0], [Dc * nu, Dc, 0], [0, 0, Dc * (1 - nu) / 2]];
+  const Sc = kappa * E * t / (2 * (1 + nu));
+  const Ds = [[Sc, 0], [0, Sc]];
+
+  // ─── Shape functions and Jacobian at (ξ,η) ───
+  function evalPt(xi: number, eta: number) {
+    const N = [(1-xi)*(1-eta)/4, (1+xi)*(1-eta)/4, (1+xi)*(1+eta)/4, (1-xi)*(1+eta)/4];
+    const dxi = [-(1-eta)/4, (1-eta)/4, (1+eta)/4, -(1+eta)/4];
+    const det = [-(1-xi)/4, -(1+xi)/4, (1+xi)/4, (1-xi)/4];
+    let J11=0, J12=0, J21=0, J22=0;
+    for (let i = 0; i < 4; i++) {
+      J11 += dxi[i]*coords[i][0]; J12 += dxi[i]*coords[i][1];
+      J21 += det[i]*coords[i][0]; J22 += det[i]*coords[i][1];
+    }
+    const dJ = J11*J22 - J12*J21;
+    const dx: number[] = [], dy: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      dx.push((J22*dxi[i] - J12*det[i]) / dJ);
+      dy.push((-J21*dxi[i] + J11*det[i]) / dJ);
+    }
+    return {N, dx, dy, J11, J12, J21, J22, dJ};
+  }
+
+  // ─── Covariant shear strain B-row at tying point ───
+  // e_α3 = J_α1·γ_xz + J_α2·γ_yz
+  // γ_xz=[∂w/∂x, 0, −N_i], γ_yz=[∂w/∂y, N_i, 0]
+  function covShearRow(xi: number, eta: number, alpha: number): number[] {
+    const {N, dx, dy, J11, J12, J21, J22} = evalPt(xi, eta);
+    const Ja1 = alpha === 0 ? J11 : J21;
+    const Ja2 = alpha === 0 ? J12 : J22;
+    const row: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      row.push(
+        Ja1*dx[i] + Ja2*dy[i],   // w coeff
+        Ja2*N[i],                  // θ_x coeff
+        -Ja1*N[i]                  // θ_y coeff
+      );
+    }
+    return row;
+  }
+
+  // ─── MITC4 tying points (Bathe & Dvorkin 1986) ───
+  // e_ξ3: sample at A=(0,−1), C=(0,+1) → interpolate linearly in η
+  // e_η3: sample at B=(−1,0), D=(+1,0) → interpolate linearly in ξ
+  const e13_A = covShearRow(0, -1, 0);
+  const e13_C = covShearRow(0, +1, 0);
+  const e23_B = covShearRow(-1, 0, 1);
+  const e23_D = covShearRow(+1, 0, 1);
+
+  // ─── 2×2 Gauss integration ───
+  const g = 1 / Math.sqrt(3);
+  for (const [xi, eta] of [[-g,-g],[g,-g],[g,g],[-g,g]] as [number,number][]) {
+    const {dx, dy, J11, J12, J21, J22, dJ} = evalPt(xi, eta);
+    const wt = Math.abs(dJ);
+
+    // Bending B-matrix (Owen §6.4.8 BMATPB — flexural part)
+    const Bb: number[][] = [[], [], []];
+    for (let i = 0; i < 4; i++) {
+      Bb[0].push(0, 0, dx[i]);         // κ_x = ∂θ_y/∂x
+      Bb[1].push(0, -dy[i], 0);        // κ_y = −∂θ_x/∂y
+      Bb[2].push(0, -dx[i], dy[i]);    // κ_xy = ∂θ_y/∂y − ∂θ_x/∂x
+    }
+    for (let i = 0; i < nDof; i++)
+      for (let j = 0; j < nDof; j++) {
+        let s = 0;
+        for (let p = 0; p < 3; p++) for (let q = 0; q < 3; q++) s += Bb[p][i] * Db[p][q] * Bb[q][j];
+        K[i][j] += wt * s;
+      }
+
+    // MITC4 assumed shear B-matrix (replaces standard selective integration)
+    const ae13 = new Array(nDof);
+    const ae23 = new Array(nDof);
+    for (let j = 0; j < nDof; j++) {
+      ae13[j] = 0.5*(1 - eta)*e13_A[j] + 0.5*(1 + eta)*e13_C[j];
+      ae23[j] = 0.5*(1 - xi)*e23_B[j]  + 0.5*(1 + xi)*e23_D[j];
+    }
+    // Transform covariant → Cartesian: [γ_xz; γ_yz] = J⁻¹·[ê_ξ3; ê_η3]
+    const invD = 1 / dJ;
+    const BsM: number[][] = [new Array(nDof), new Array(nDof)];
+    for (let j = 0; j < nDof; j++) {
+      BsM[0][j] = invD * ( J22*ae13[j] - J12*ae23[j]);
+      BsM[1][j] = invD * (-J21*ae13[j] + J11*ae23[j]);
+    }
+    for (let i = 0; i < nDof; i++)
+      for (let j = 0; j < nDof; j++) {
+        let s = 0;
+        for (let p = 0; p < 2; p++) for (let q = 0; q < 2; q++) s += BsM[p][i] * Ds[p][q] * BsM[q][j];
+        K[i][j] += wt * s;
+      }
+  }
+
+  return math.matrix(K);
+}
+
+// Shell 6DOF Q4: Membrane + MITC4 Plate + Drilling
+// 24x24, 6 DOF/node: [ux,uy,uz,thx,thy,thz] — for walls and slabs
+export function k_shell6(E: number, nu: number, t: number, kappa: number, coords: number[][], alphaDrill: number = 0.01): math.Matrix {
+  const cm=E*t/(1-nu*nu);
+  const Dm=[[cm,cm*nu,0],[cm*nu,cm,0],[0,0,cm*(1-nu)/2]];
+  const Dc=E*t*t*t/(12*(1-nu*nu));
+  const Db=[[Dc,Dc*nu,0],[Dc*nu,Dc,0],[0,0,Dc*(1-nu)/2]];
+  const Sc=kappa*E*t/(2*(1+nu));
+  const Ds=[[Sc,0],[0,Sc]];
+  const Km:number[][]=Array.from({length:8},()=>Array(8).fill(0));
+  const Kp:number[][]=Array.from({length:12},()=>Array(12).fill(0));
+  const g=1/Math.sqrt(3);
+  function ev(xi:number,eta:number){
+    const N=[(1-xi)*(1-eta)/4,(1+xi)*(1-eta)/4,(1+xi)*(1+eta)/4,(1-xi)*(1+eta)/4];
+    const dxi=[-(1-eta)/4,(1-eta)/4,(1+eta)/4,-(1+eta)/4];
+    const det=[-(1-xi)/4,-(1+xi)/4,(1+xi)/4,(1-xi)/4];
+    let J11=0,J12=0,J21=0,J22=0;
+    for(let i=0;i<4;i++){J11+=dxi[i]*coords[i][0];J12+=dxi[i]*coords[i][1];J21+=det[i]*coords[i][0];J22+=det[i]*coords[i][1];}
+    const dJ=J11*J22-J12*J21;
+    const dx:number[]=[],dy:number[]=[];
+    for(let i=0;i<4;i++){dx.push((J22*dxi[i]-J12*det[i])/dJ);dy.push((-J21*dxi[i]+J11*det[i])/dJ);}
+    return {N,dx,dy,J11,J12,J21,J22,dJ};
+  }
+  // Membrane 2x2
+  for(const[xi,eta]of[[-g,-g],[g,-g],[g,g],[-g,g]]as number[][]){
+    const{N,dx,dy,dJ}=ev(xi,eta);
+    const Bm:number[][]=[[],[],[]];
+    for(let i=0;i<4;i++){Bm[0].push(dx[i],0);Bm[1].push(0,dy[i]);Bm[2].push(dy[i],dx[i]);}
+    const f=Math.abs(dJ);
+    for(let i=0;i<8;i++)for(let j=0;j<8;j++){let s=0;for(let p=0;p<3;p++)for(let q=0;q<3;q++)s+=Bm[p][i]*Dm[p][q]*Bm[q][j];Km[i][j]+=f*s;}
+  }
+  // Plate MITC4
+  function covRow(xi:number,eta:number,a:number):number[]{
+    const{N,dx,dy,J11,J12,J21,J22}=ev(xi,eta);
+    const Ja1=a===0?J11:J21,Ja2=a===0?J12:J22;
+    const r:number[]=[];for(let i=0;i<4;i++){r.push(Ja1*dx[i]+Ja2*dy[i],Ja2*N[i],-Ja1*N[i]);}return r;
+  }
+  const e13A=covRow(0,-1,0),e13C=covRow(0,+1,0),e23B=covRow(-1,0,1),e23D=covRow(+1,0,1);
+  for(const[xi,eta]of[[-g,-g],[g,-g],[g,g],[-g,g]]as number[][]){
+    const{dx,dy,J11,J12,J21,J22,dJ}=ev(xi,eta);
+    const wt=Math.abs(dJ);
+    const Bb:number[][]=[[],[],[]];
+    for(let i=0;i<4;i++){Bb[0].push(0,0,dx[i]);Bb[1].push(0,-dy[i],0);Bb[2].push(0,-dx[i],dy[i]);}
+    for(let i=0;i<12;i++)for(let j=0;j<12;j++){let s=0;for(let p=0;p<3;p++)for(let q=0;q<3;q++)s+=Bb[p][i]*Db[p][q]*Bb[q][j];Kp[i][j]+=wt*s;}
+    const ae13=new Array(12),ae23=new Array(12);
+    for(let j=0;j<12;j++){ae13[j]=.5*(1-eta)*e13A[j]+.5*(1+eta)*e13C[j];ae23[j]=.5*(1-xi)*e23B[j]+.5*(1+xi)*e23D[j];}
+    const inv=1/dJ;
+    const BsM:number[][]=[new Array(12),new Array(12)];
+    for(let j=0;j<12;j++){BsM[0][j]=inv*(J22*ae13[j]-J12*ae23[j]);BsM[1][j]=inv*(-J21*ae13[j]+J11*ae23[j]);}
+    for(let i=0;i<12;i++)for(let j=0;j<12;j++){let s=0;for(let p=0;p<2;p++)for(let q=0;q<2;q++)s+=BsM[p][i]*Ds[p][q]*BsM[q][j];Kp[i][j]+=wt*s;}
+  }
+  // Assemble 24x24
+  const Ks:number[][]=Array.from({length:24},()=>Array(24).fill(0));
+  for(let i=0;i<4;i++)for(let j=0;j<4;j++){
+    Ks[6*i][6*j]+=Km[2*i][2*j];Ks[6*i][6*j+1]+=Km[2*i][2*j+1];
+    Ks[6*i+1][6*j]+=Km[2*i+1][2*j];Ks[6*i+1][6*j+1]+=Km[2*i+1][2*j+1];
+    for(let p=0;p<3;p++)for(let q=0;q<3;q++)Ks[6*i+2+p][6*j+2+q]+=Kp[3*i+p][3*j+q];
+  }
+  const kDrill=alphaDrill*E*t;
+  for(let i=0;i<4;i++)Ks[6*i+5][6*i+5]+=kDrill;
+  return math.matrix(Ks);
 }

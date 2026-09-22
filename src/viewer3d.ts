@@ -1,6 +1,7 @@
 // ── HékatanLab 3D Viewer — Structure visualization (awatif-ui style) ──
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { renderTeX } from './plotter';
 
 // ── SAP2000 contour colormap (replica de Hekatan Struct) ──
 // 14 stops: magenta(min) → rosa → rojo → naranja → amarillo → verde → cian → azul oscuro(max)
@@ -165,10 +166,10 @@ export function renderStructure(data: StructureViewData, W = 600, H = 450): HTML
   controls.target.copy(center);
   controls.update();
 
-  // Title
+  // Title (renderTeX para que `\sigma_{xx}` aparezca como σₓₓ, igual que MATLAB)
   if (data.title) {
     const td = document.createElement('div');
-    td.textContent = data.title;
+    td.textContent = renderTeX(data.title);
     const tc = isLight() ? 'rgba(0,0,0,0.85)' : 'rgba(255,255,255,0.85)';
     td.style.cssText = `position:absolute;top:8px;left:0;right:0;text-align:center;color:${tc};font:bold 13px sans-serif;pointer-events:none;`;
     container.appendChild(td);
