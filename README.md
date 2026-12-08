@@ -139,6 +139,12 @@ src/
 - Vitest (testing — 91 tests, 90+ templates validados)
 - Validado vs OpenSeesPy
 
+## OpenSees
+
+**ES.** Este repositorio no incluye OpenSees. Los resultados de OpenSees se usan solo para comparar/verificar. Para correr los scripts, consigue OpenSees de la fuente oficial: [github.com/OpenSees/OpenSees](https://github.com/OpenSees/OpenSees) o [opensees.berkeley.edu](https://opensees.berkeley.edu), o `pip install openseespy`. OpenSees © The Regents of the University of California. Archivos: `public/shear_wall_q4.m`, `src/templates.ts`.
+
+**EN.** This repository does not include OpenSees. OpenSees results are used only for comparison/verification. To run the scripts, get OpenSees from the official source: [github.com/OpenSees/OpenSees](https://github.com/OpenSees/OpenSees) or [opensees.berkeley.edu](https://opensees.berkeley.edu), or `pip install openseespy`. OpenSees © The Regents of the University of California. Files: `public/shear_wall_q4.m`, `src/templates.ts`.
+
 ## Licencia
 
 MIT
